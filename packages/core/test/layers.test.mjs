@@ -11,6 +11,9 @@ import {
   isDemotionCandidate,
   isProcedural,
   rehearsalScore,
+  retrievability,
+  nextStability,
+  exposureFatigueFactor,
 } from '../lib/layers.mjs'
 import { resolveMemoryParams } from '../lib/memory-config.mjs'
 
@@ -40,16 +43,21 @@ test('半衰期：话题比事件短，程序最长，自传永久', () => {
   assert.equal(LAYERS.L5.permanent, true)
 })
 
-test('惰性衰减：180 天剩 e^-1，复述越多衰减越慢', () => {
+test('FSRS-4.5 幂律衰减与间隔增益、曝光疲劳', () => {
   const base = { kind: 'fact', text: '普通事实', strength0: 0.85, lastTs: NOW - 180 * DAY, rehearsal: 0 }
   const plain = decayedStrength(base, NOW)
-  assert.ok(Math.abs(plain / 0.85 - Math.exp(-1)) < 1e-9)
+  assert.ok(Math.abs(plain / 0.85 - retrievability(180, 60)) < 1e-9)
 
   const rehearsed = decayedStrength({ ...base, rehearsal: 10 }, NOW)
   assert.ok(rehearsed > plain)
 
   const fresh = decayedStrength({ ...base, lastTs: NOW }, NOW)
   assert.ok(fresh > plain)
+
+  // Spacing effect: recall near forgetting (R=0.3) gains far more stability than hot exposure (R=0.99).
+  assert.ok(nextStability(10, 0.3) > nextStability(10, 0.99) * 1.5)
+  assert.equal(exposureFatigueFactor(2), 1)
+  assert.ok(exposureFatigueFactor(3) < 1 && exposureFatigueFactor(5) < exposureFatigueFactor(3))
 })
 
 test('强度封顶 0.95', () => {

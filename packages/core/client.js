@@ -1152,6 +1152,35 @@ window.__ModuleLoader__.load({
           lastMinutes ? h('span', { className: 'living-muted' }, `上次睡眠 ${lastMinutes} 分钟`) : null))
     }
 
+    const AUTO_ACTIVITY_PRESETS = [
+      { id: 'low', label: '安静', normal: 0.05, low: 0.02, high: 0.1 },
+      { id: 'standard', label: '标准', normal: 0.1, low: 0.05, high: 0.2 },
+      { id: 'high', label: '活跃', normal: 0.2, low: 0.08, high: 0.35 },
+    ]
+
+    function matchActivityPreset(values) {
+      const n = Number(values.autoWakeNormalExpected ?? 0.1)
+      const l = Number(values.autoWakeLowExpected ?? 0.05)
+      const hi = Number(values.autoWakeHighExpected ?? 0.2)
+      const hit = AUTO_ACTIVITY_PRESETS.find((p) =>
+        Math.abs(p.normal - n) < 1e-6 && Math.abs(p.low - l) < 1e-6 && Math.abs(p.high - hi) < 1e-6)
+      return hit?.id ?? ''
+    }
+
+    /** Ensures SegmentedTabs always matches a valid item so the active thumb never clips off-left. */
+    function SafeSegmentedTabs({ items, value, onChange, label, customLabel = '自定义' }) {
+      const matched = items.some((item) => item.value === value)
+      const list = matched ? items : [...items, { value: '__custom__', label: customLabel }]
+      return h(SegmentedTabs, {
+        items: list,
+        value: matched ? value : '__custom__',
+        onChange: (next) => {
+          if (next !== '__custom__') onChange(next)
+        },
+        label,
+      })
+    }
+
     function AutoWakeCard({ values, save, setError, state }) {
       let estimate = null
       let estimateError = null
@@ -1170,6 +1199,26 @@ window.__ModuleLoader__.load({
         setError(null)
         save(name, value)
       }
+      const applyPreset = async (id) => {
+        const preset = AUTO_ACTIVITY_PRESETS.find((p) => p.id === id)
+        if (!preset) return
+        const next = {
+          ...values,
+          autoWakeNormalExpected: preset.normal,
+          autoWakeLowExpected: preset.low,
+          autoWakeHighExpected: preset.high,
+        }
+        try {
+          autoEstimateDraft(next)
+        } catch (error) {
+          setError(`自动唤醒: ${error.message}`)
+          return
+        }
+        setError(null)
+        await save('autoWakeNormalExpected', preset.normal)
+        await save('autoWakeLowExpected', preset.low)
+        await save('autoWakeHighExpected', preset.high)
+      }
       const commitNightAt = (value) => {
         const text = String(value ?? '').trim()
         if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(text)) {
@@ -1178,6 +1227,49 @@ window.__ModuleLoader__.load({
         }
         setError(null)
         save('nightAt', text)
+      }
+      const rangeField = (name, label, help, fallback) => h(Field, { key: name, label, help, full: true },
+        h(RangeInput, { value: values[name] ?? fallback, placeholder: '06:00-08:00;12:00-14:00;18:00-24:00', commit: (value) => commit(name, value) }))
+      const activePreset = matchActivityPreset(values)
+      return h('section', { className: 'living-card' },
+        h('div', { className: 'living-card-head' }, h('span', null, '作息与夜睡')),
+        h('div', { className: 'living-fields-grid' },
+          h(Field, { label: '活跃度', help: activePreset ? '控制每天自动醒来的大致频率；细节可在高级配置中微调' : '当前为自定义期望值，点选预设可一键切换' },
+            h(SafeSegmentedTabs, {
+              items: AUTO_ACTIVITY_PRESETS.map((p) => ({ value: p.id, label: p.label })),
+              value: activePreset,
+              onChange: applyPreset,
+              label: '活跃度',
+            })),
+          h(Field, { label: '夜睡时间', help: '本地时间 HH:MM；每天一次，触发后开始夜间整理' },
+            h(CommitInput, { value: values.nightAt ?? '03:30', placeholder: '03:30', commit: commitNightAt })),
+          rangeField('autoWakeHotRanges', '活跃时段', '本地时间，分号分隔：06:00-08:00;12:00-14:00;18:00-24:00', '06:00-08:00;12:00-14:00;18:00-24:00'),
+          rangeField('autoWakeColdRanges', '安静时段', '此时段显著降低自动唤醒频率；活跃时段优先', '00:00-06:00')),
+        estimateError
+          ? h('div', { className: 'living-field-error' }, `自动唤醒: ${estimateError}`)
+          : estimate
+            ? h('div', { className: 'living-field' },
+                h('div', { className: 'living-row' },
+                  h('span', { className: 'living-chip' }, `全天预计自动醒来 ${estimate.eDay.toFixed(1)} 次`),
+                  h('span', { className: 'living-muted' }, `每格 ${values.autoWakeGridMinutes ?? 10} 分钟`)),
+                h(AutoTimeline, {
+                  estimate,
+                  night: { at: values.nightAt, windowMinutes: values.nightWindowMinutes },
+                  lastSleep: state?.lastSleep,
+                }))
+            : null)
+    }
+
+    function AutoWakeAdvancedCard({ values, save, setError }) {
+      const commit = (name, value) => {
+        try {
+          autoEstimateDraft({ ...values, [name]: value })
+        } catch (error) {
+          setError(`自动唤醒: ${error.message}`)
+          return
+        }
+        setError(null)
+        save(name, value)
       }
       const commitWindow = (value) => {
         const minutes = Number(value)
@@ -1190,20 +1282,18 @@ window.__ModuleLoader__.load({
       }
       const numberField = (name, label, help) => h(Field, { key: name, label, help },
         h(CommitInput, { kind: 'number', value: values[name] ?? '', commit: (value) => commit(name, value) }))
-      const rangeField = (name, label, help, fallback) => h(Field, { key: name, label, help, full: true },
-        h(RangeInput, { value: values[name] ?? fallback, placeholder: '06:00-08:00;12:00-14:00;18:00-24:00', commit: (value) => commit(name, value) }))
       return h('section', { className: 'living-card' },
-        h('div', { className: 'living-card-head' }, h('span', null, '作息与自动唤醒')),
+        h('div', { className: 'living-card-head' }, h('span', null, '自动唤醒细项')),
         h('div', { className: 'living-fields-grid' },
           h(Field, { label: '网格大小', help: '必须整除 24h；50 分钟不可用' },
-            h(SegmentedTabs, {
+            h(SafeSegmentedTabs, {
               items: AUTO_GRID_MINUTES.map((value) => ({ value: String(value), label: `${value}m` })),
               value: String(values.autoWakeGridMinutes ?? 10),
               onChange: (value) => commit('autoWakeGridMinutes', Number(value)),
               label: '网格大小',
             })),
           h(Field, { label: '采样间隔', help: '每个网格内按此间隔逐点抽奖' },
-            h(SegmentedTabs, {
+            h(SafeSegmentedTabs, {
               items: [{ value: '30', label: '30s' }, { value: '60', label: '60s' }],
               value: String(values.autoWakeSampleSeconds ?? 30),
               onChange: (value) => commit('autoWakeSampleSeconds', Number(value)),
@@ -1212,49 +1302,25 @@ window.__ModuleLoader__.load({
           numberField('autoWakeNormalExpected', '普通期望', '每个普通网格的期望触发次数'),
           numberField('autoWakeLowExpected', '低热期望', '每个低热网格的期望触发次数'),
           numberField('autoWakeHighExpected', '高热期望', '每个高热网格的期望触发次数'),
-          rangeField('autoWakeHotRanges', '高热时段', '本地时间，分号分隔：06:00-08:00;12:00-14:00;18:00-24:00', '06:00-08:00;12:00-14:00;18:00-24:00'),
-          rangeField('autoWakeColdRanges', '低热时段', '沾到网格即整格生效；高热优先于低热', '00:00-06:00'),
-          h(Field, { label: '夜睡触发', help: '本地时间 HH:MM；每天一次，触发后开始夜间整理' },
-            h(CommitInput, { value: values.nightAt ?? '03:30', placeholder: '03:30', commit: commitNightAt })),
-          h(Field, { label: '补睡窗口', help: '触发点后多少分钟内仍可补睡；超时跳过当晚，不影响整理时长' },
-            h(CommitInput, { kind: 'number', value: values.nightWindowMinutes ?? 360, commit: commitWindow }))),
-        h('div', { className: 'living-field-help' },
-          `固定 σ 轮盘：${AUTO_SIGMA_RATIOS.map((ratio) => `1/${Math.round(1 / ratio)}`).join(' / ')}；每个网格 ${Math.round(AUTO_NORMAL_SHARE * 100)}% 保持正态、${Math.round((1 - AUTO_NORMAL_SHARE) * 100)}% 打乱顺序。`),
-        estimateError
-          ? h('div', { className: 'living-field-error' }, `自动唤醒: ${estimateError}`)
-          : estimate
-            ? h('div', { className: 'living-field' },
-                h('div', { className: 'living-row' },
-                  h('span', { className: 'living-chip' }, `每格期望上限 ${estimate.maxCap.toFixed(2)}`),
-                  h('span', { className: 'living-chip' }, `全天期望 ${estimate.eDay.toFixed(2)}`),
-                  h('span', { className: 'living-muted' }, `网格 ${estimate.grids} 个`)),
-                h('div', { className: 'living-field-help' },
-                  `σ 单格上限：${estimate.caps.map((cap) => `1/${Math.round(1 / cap.ratio)} → ${cap.lambdaMax.toFixed(2)}`).join(' · ')}`),
-                h(AutoTimeline, {
-                  estimate,
-                  night: { at: values.nightAt, windowMinutes: values.nightWindowMinutes },
-                  lastSleep: state?.lastSleep,
-                }))
-            : null)
+          h(Field, { label: '补睡窗口', help: '触发点后多少分钟内仍可补睡（分钟）' },
+            h(CommitInput, { kind: 'number', value: values.nightWindowMinutes ?? 360, commit: commitWindow }))))
     }
 
-    function ContextGuardCard({ values, save }) {
-      const current = Number(values.roundTokens ?? 700000)
-      const percent = Math.round((current / 1_000_000) * 100)
-      const choices = [50, 60, 70, 80]
-      const selected = choices.includes(percent) ? String(percent) : ''
-      return h('section', { className: 'living-card' },
-        h('div', { className: 'living-card-head' }, h('span', null, '上下文保险')),
-        h('div', { className: 'living-fields-grid' },
-          h(Field, { label: '触发阈值', help: '上下文窗口按 1M 计；达到阈值后先写 session handoff，再 rest + 换会话' },
-            h(SegmentedTabs, {
-              items: choices.map((value) => ({ value: String(value), label: `${value}%` })),
-              value: selected,
-              onChange: (value) => save('roundTokens', Number(value) * 10000),
-              label: '上下文触发阈值',
-            }))),
-        h('div', { className: 'living-field-help' },
-          `当前 ${current.toLocaleString()} tokens${selected ? `（1M 的 ${selected}%）` : '（自定义值）'}。handoff 只注入一次，不写入 L1/facets。`))
+    function ContextGuardField({ values, save }) {
+      const current = Number(values.roundTokens ?? 64000)
+      const choices = [48000, 64000, 96000, 200000]
+      return h(Field, {
+        label: '上下文轮换阈值',
+        help: `当前 ${current.toLocaleString()} tokens（推荐 48k–64k 避开长上下文退化）；达到后压缩交接并换新会话`,
+        full: true,
+      },
+        h(SafeSegmentedTabs, {
+          items: choices.map((value) => ({ value: String(value), label: `${Math.round(value / 1000)}k` })),
+          value: String(current),
+          onChange: (value) => save('roundTokens', Number(value)),
+          label: '上下文轮换阈值',
+          customLabel: `自定义 (${Math.round(current / 1000)}k)`,
+        }))
     }
 
     function MemoryPolicyCard({ values, save, setError }) {
@@ -1321,40 +1387,36 @@ window.__ModuleLoader__.load({
         notice ? h('div', { className: 'living-field-help' }, notice) : null)
     }
 
-    const CONFIG_GROUPS = [
+    const BASIC_BUDGET_FIELDS = [
+      ['dailyTokens', '日 token 上限', 'number', 'tokens', '所有计费轮次共享'],
+      ['dailyRounds', '日轮次上限', 'number', '次', '计费轮次共享；豁免轮次不计'],
+    ]
+
+    const BASIC_SAFETY_FIELDS = [
+      ['limiterEnabled', '公开发言判决层', 'boolean', '', '关闭后公网发言会被拦截'],
+      ['whitelistJson', '外发白名单', 'list', '', '直接放行的目标（uid / reply / 群）'],
+    ]
+
+    const ADVANCED_CONFIG_GROUPS = [
       {
-        title: '时钟与作息',
+        title: '时钟与超时',
         fields: [
+          ['startupRound', '重启后激活一轮', 'boolean', '', '宿主启动时立刻跑一轮，重新校准时间轴；不影响睡眠'],
           ['tickMs', '主 tick 间隔', 'number', 'ms', '普通判定粒度；自动唤醒采样另有间隔'],
           ['timeScale', '时间倍率', 'number', '', '调试用；1 = 真实时间'],
-          ['startupRound', '重启后激活一轮', 'boolean', '', '宿主启动时立刻跑一轮，重新校准时间轴；不影响睡眠'],
           ['roundTimeoutMs', '单轮超时', 'number', 'ms', '超时只取消该轮，不拆会话'],
           ['recollectTimeoutMs', '回想超时', 'number', 'ms', '硬超时；超时即失败，不重试'],
+          ['gemSilenceMinutes', '宝石静默判定', 'number', '分钟', '待发消息多久没被认领就判静默'],
         ],
       },
       {
-        title: '预算',
+        title: '记忆与人格上限',
         fields: [
-          ['l0Tokens', 'L0 注入预算', 'number', 'tokens', '热区每轮最多注入多少'],
-          ['dailyTokens', '日 token 上限', 'number', 'tokens', '所有计费轮次共享'],
-          ['dailyRounds', '日轮次上限', 'number', '次', '计费轮次共享；豁免轮次不计'],
-          ['selfBudgetTokens', '睡前自由环节预算', 'number', 'tokens', '独立硬顶；即使日预算用完也允许，只计 token 不计轮次。0 = 关闭该环节'],
-        ],
-      },
-      {
-        title: '人格与会话',
-        fields: [
+          ['l0Tokens', 'L0 注入预算', 'number', 'tokens', '新会话首轮热记忆上限'],
+          ['selfBudgetTokens', '睡前自由环节预算', 'number', 'tokens', '独立硬顶；0 = 关闭该环节'],
           ['personaMaxChars', '人格注入上限', 'number', '字符', 'charter + self + journal 的总上限'],
           ['sessionRoot', '会话日志根目录', 'text', '', '留空使用宿主默认'],
           ['presetId', 'preset id', 'text', '', '会话挂载的 preset，一般不用改'],
-        ],
-      },
-      {
-        title: '外发与工具',
-        fields: [
-          ['limiterEnabled', '公开发言判决层', 'boolean', '', '关闭后公网发言会被拦截'],
-          ['gemSilenceMinutes', '宝石静默判定', 'number', '分钟', '待发消息多久没被认领就判静默'],
-          ['whitelistJson', '外发白名单', 'list', '', '直接放行的目标（uid / reply / 群）'],
         ],
       },
     ]
@@ -1601,26 +1663,37 @@ window.__ModuleLoader__.load({
             Badge({ tone: snapshot.writable ? 'ok' : 'muted', children: snapshot.writable ? '可写' : '只读' })),
           line('home', stateRpc.value?.home ?? values.home ?? '—', true),
           h('div', { className: 'living-field-help' },
-            '修改按字段写入 profile；tick、预算、人格上限等运行参数需在宿主重载/重启后生效。')),
+            '修改按字段写入 profile；运行参数需在宿主重载/重启后生效。')),
         error ? h('div', { className: 'living-field-error' }, error) : null,
-        ...CONFIG_GROUPS.map((group) => h('section', { key: group.title, className: 'living-card' },
-          h('div', { className: 'living-card-head' }, h('span', null, group.title)),
-          h('div', { className: 'living-fields-grid' }, ...group.fields.map(renderField)))),
         h(AutoWakeCard, { values, save, setError, state: stateRpc.value }),
-        h(ContextGuardCard, { values, save }),
-        h(MemoryPolicyCard, { values, save, setError }),
         h('section', { className: 'living-card' },
-          h('div', { className: 'living-card-head' }, h('span', null, '宝石目录')),
-          renderGemDirs(),
-          h('div', { className: 'living-sep' }),
-          h('div', { className: 'living-field-label' }, '家目录覆盖'),
-          h(ObjectPathEditor, {
-            value: values.gemHomesJson ?? '{}',
-            gems: gemsRpc.value ?? [],
-            onChange: (next) => save('gemHomesJson', next),
-          }),
-          h('div', { className: 'living-field-help' }, '宝石 token 在「宝石」页逐颗设置；不再通过配置页明文展示。')),
-        h(DataCard))
+          h('div', { className: 'living-card-head' }, h('span', null, '预算与会话')),
+          h('div', { className: 'living-fields-grid' },
+            ...BASIC_BUDGET_FIELDS.map(renderField),
+            h(ContextGuardField, { values, save }))),
+        h('section', { className: 'living-card' },
+          h('div', { className: 'living-card-head' }, h('span', null, '外发安全')),
+          h('div', { className: 'living-fields-grid' }, ...BASIC_SAFETY_FIELDS.map(renderField))),
+        h(DataCard),
+        h('details', { className: 'living-details' },
+          h('summary', null, '高级与调试配置（时钟、记忆策略、宝石目录）'),
+          h('div', { className: 'living-field', style: { marginTop: 10 } },
+            h(AutoWakeAdvancedCard, { values, save, setError }),
+            ...ADVANCED_CONFIG_GROUPS.map((group) => h('section', { key: group.title, className: 'living-card' },
+              h('div', { className: 'living-card-head' }, h('span', null, group.title)),
+              h('div', { className: 'living-fields-grid' }, ...group.fields.map(renderField)))),
+            h(MemoryPolicyCard, { values, save, setError }),
+            h('section', { className: 'living-card' },
+              h('div', { className: 'living-card-head' }, h('span', null, '宝石目录')),
+              renderGemDirs(),
+              h('div', { className: 'living-sep' }),
+              h('div', { className: 'living-field-label' }, '家目录覆盖'),
+              h(ObjectPathEditor, {
+                value: values.gemHomesJson ?? '{}',
+                gems: gemsRpc.value ?? [],
+                onChange: (next) => save('gemHomesJson', next),
+              }),
+              h('div', { className: 'living-field-help' }, '宝石 token 在「宝石」页逐颗设置；不再通过配置页明文展示。')))))
     }
 
     // ── gems ────────────────────────────────────────────────────────────

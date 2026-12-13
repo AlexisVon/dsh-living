@@ -19,7 +19,6 @@ export function createAdjudicator(ctx, { home, workspace = home, presetId, logge
         agentOptions: {
           provider: selection.provider,
           model: selection.model,
-          ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
         },
         signal: controller.signal,
         ...(setup ? { setup } : {}),

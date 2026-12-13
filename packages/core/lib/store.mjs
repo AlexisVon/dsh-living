@@ -51,7 +51,7 @@ export function createStore({ path, now = Date.now } = {}) {
       return row ? mapEvent(row) : null
     },
 
-    listEvents({ since = null, until = null, kind = null, kinds = null, limit = 100, order = 'asc' } = {}) {
+    listEvents({ since = null, until = null, kind = null, kinds = null, onlyUnconsolidated = false, limit = 100, order = 'asc' } = {}) {
       if (order !== 'asc' && order !== 'desc') throw new RangeError(`events.order 只能是 asc/desc: ${order}`)
       if (kind && kinds) throw new RangeError('events.kind 与 events.kinds 只能二选一')
       const where = []
@@ -68,6 +68,9 @@ export function createStore({ path, now = Date.now } = {}) {
         where.push('kind = ?')
         params.push(kind)
       }
+      if (onlyUnconsolidated) {
+        where.push('consolidated_at IS NULL')
+      }
       const limitValue = assertLimit(limit)
       const selectedKinds = kinds ? (Array.isArray(kinds) ? kinds.map(String) : null) : null
       if (kinds && selectedKinds === null) throw new RangeError('events.kinds 必须是数组')
@@ -81,6 +84,20 @@ export function createStore({ path, now = Date.now } = {}) {
       const sql = `SELECT * FROM events${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ts ${direction} LIMIT ?`
       const rows = db.prepare(sql).all(...params).map(mapEvent)
       return direction === 'DESC' ? rows.reverse() : rows
+    },
+
+    async markEventsConsolidated({ until, kinds = [], consolidatedAt = now() } = {}) {
+      if (!Number.isFinite(until)) throw new RangeError('markEventsConsolidated.until 必须是数字')
+      const list = Array.isArray(kinds) ? kinds.map(String).filter(Boolean) : []
+      return withWriteLock(() => {
+        const where = ['consolidated_at IS NULL', 'ts <= ?']
+        const params = [consolidatedAt, until]
+        if (list.length > 0) {
+          where.push(`kind IN (${list.map(() => '?').join(',')})`)
+          params.push(...list)
+        }
+        return db.prepare(`UPDATE events SET consolidated_at = ? WHERE ${where.join(' AND ')}`).run(...params).changes
+      })
     },
 
     getState(key) {
@@ -220,13 +237,18 @@ export function createStore({ path, now = Date.now } = {}) {
       source = null,
       eventIds = [],
       rawRefs = [],
+      validFrom = null,
+      validUntil = null,
+      supersededBy = null,
+      factStatus = 'active',
     }) {
       const factId = id ?? `fact_${randomUUID()}`
+      const effectiveValidFrom = Number.isFinite(validFrom) ? validFrom : firstSeen
       return withWriteLock(() =>
         transaction(db, () => {
           db.prepare(
-            `INSERT INTO facts(id, subject, predicate, object, confidence, first_seen, last_seen, source, event_ids, raw_refs)
-             VALUES(?,?,?,?,?,?,?,?,?,?)
+            `INSERT INTO facts(id, subject, predicate, object, confidence, first_seen, last_seen, source, event_ids, raw_refs, valid_from, valid_until, superseded_by, fact_status)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(id) DO UPDATE SET
                subject = excluded.subject,
                predicate = excluded.predicate,
@@ -236,24 +258,100 @@ export function createStore({ path, now = Date.now } = {}) {
                last_seen = COALESCE(excluded.last_seen, facts.last_seen),
                source = COALESCE(excluded.source, facts.source),
                event_ids = excluded.event_ids,
-               raw_refs = excluded.raw_refs`,
-          ).run(factId, subject, predicate, object, confidence, firstSeen, lastSeen, source, JSON.stringify(eventIds), JSON.stringify(rawRefs))
+               raw_refs = excluded.raw_refs,
+               valid_from = COALESCE(excluded.valid_from, facts.valid_from),
+               valid_until = COALESCE(excluded.valid_until, facts.valid_until),
+               superseded_by = COALESCE(excluded.superseded_by, facts.superseded_by),
+               fact_status = COALESCE(excluded.fact_status, facts.fact_status)`,
+          ).run(
+            factId, subject, predicate, object, confidence, firstSeen, lastSeen, source,
+            JSON.stringify(eventIds), JSON.stringify(rawRefs),
+            effectiveValidFrom, validUntil, supersededBy, factStatus,
+          )
           indexMemory('fact', factId, `${subject} ${predicate} ${object}`)
           return factId
         }),
       )
     },
 
-    listFacts({ subject = null, limit = 100 } = {}) {
+    async updateFactStatus(id, { factStatus, validUntil = null, supersededBy = null } = {}) {
+      if (typeof id !== 'string' || id === '') throw new RangeError('fact.id 必填')
+      if (!['active', 'superseded', 'disputed', 'historical'].includes(factStatus)) {
+        throw new RangeError(`非法的 fact_status: ${factStatus}`)
+      }
+      return withWriteLock(() => {
+        return db.prepare(
+          `UPDATE facts SET fact_status = ?, valid_until = COALESCE(?, valid_until), superseded_by = COALESCE(?, superseded_by) WHERE id = ?`,
+        ).run(factStatus, validUntil, supersededBy, id).changes
+      })
+    },
+
+    listFacts({ subject = null, status = null, limit = 100 } = {}) {
+      const where = []
       const params = []
-      let sql = 'SELECT * FROM facts'
       if (subject) {
-        sql += ' WHERE subject = ?'
+        where.push('subject = ?')
         params.push(subject)
       }
-      sql += ' ORDER BY last_seen DESC LIMIT ?'
+      if (status) {
+        where.push('fact_status = ?')
+        params.push(status)
+      }
+      const sql = `SELECT * FROM facts${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY last_seen DESC LIMIT ?`
       params.push(assertLimit(limit))
       return db.prepare(sql).all(...params).map(mapFact)
+    },
+
+    getMemoryStability(kind, id) {
+      const row = db.prepare('SELECT * FROM memory_stability WHERE memory_kind = ? AND memory_id = ?').get(kind, id)
+      return row ? mapStability(row) : null
+    },
+
+    listMemoryStabilities() {
+      const map = new Map()
+      for (const row of db.prepare('SELECT * FROM memory_stability').all()) {
+        map.set(`${row.memory_kind}:${row.memory_id}`, mapStability(row))
+      }
+      return map
+    },
+
+    async recordMemoryExposure(kind, id, { ts = now(), initialStability = 7 } = {}) {
+      return withWriteLock(() => {
+        db.prepare(
+          `INSERT INTO memory_stability(memory_kind, memory_id, stability, last_active_ts, exposed_streak, last_exposed_ts)
+           VALUES(?, ?, ?, ?, 1, ?)
+           ON CONFLICT(memory_kind, memory_id) DO UPDATE SET
+             exposed_streak = memory_stability.exposed_streak + 1,
+             last_exposed_ts = excluded.last_exposed_ts`,
+        ).run(kind, id, initialStability, ts, ts)
+      })
+    },
+
+    async recordMemoryActiveUse(kind, id, { ts = now(), stability } = {}) {
+      if (!Number.isFinite(stability) || stability <= 0) throw new RangeError(`stability 必须为正数: ${stability}`)
+      return withWriteLock(() => {
+        db.prepare(
+          `INSERT INTO memory_stability(memory_kind, memory_id, stability, last_active_ts, exposed_streak, last_exposed_ts)
+           VALUES(?, ?, ?, ?, 0, NULL)
+           ON CONFLICT(memory_kind, memory_id) DO UPDATE SET
+             stability = excluded.stability,
+             last_active_ts = excluded.last_active_ts,
+             exposed_streak = 0`,
+        ).run(kind, id, stability, ts)
+      })
+    },
+
+    async decayMemoryStability(kind, id, { factor = 0.92, minStability = 1, ts = now(), initialStability = 7 } = {}) {
+      return withWriteLock(() => {
+        const existing = db.prepare('SELECT stability, last_active_ts FROM memory_stability WHERE memory_kind = ? AND memory_id = ?').get(kind, id)
+        const next = Math.max(minStability, (existing ? existing.stability : initialStability) * factor)
+        db.prepare(
+          `INSERT INTO memory_stability(memory_kind, memory_id, stability, last_active_ts, exposed_streak, last_exposed_ts)
+           VALUES(?, ?, ?, ?, 0, NULL)
+           ON CONFLICT(memory_kind, memory_id) DO UPDATE SET stability = excluded.stability`,
+        ).run(kind, id, next, existing ? existing.last_active_ts : ts)
+        return next
+      })
     },
 
     async appendRawSegment({
@@ -547,6 +645,36 @@ export function createStore({ path, now = Date.now } = {}) {
       sql += ' ORDER BY confidence DESC, created_at DESC LIMIT ?'
       params.push(assertLimit(limit))
       return db.prepare(sql).all(...params).map((row) => mapMemoryEdge(row, { kind, id }))
+    },
+
+    listOpenLoops({ since = null, limit = 20 } = {}) {
+      const params = []
+      const sinceClause = Number.isFinite(since) ? ' AND e.created_at >= ?' : ''
+      if (Number.isFinite(since)) params.push(since)
+      params.push(assertLimit(limit))
+      const rows = db.prepare(
+        `SELECT e.id, e.from_kind, e.from_id, e.to_kind, e.to_id, e.note, e.confidence, e.created_at
+         FROM memory_edges e
+         WHERE e.relation = 'open_loop' AND e.status = 'active'${sinceClause}
+           AND NOT EXISTS (
+             SELECT 1 FROM memory_edges r
+             WHERE r.relation = 'resolves' AND r.status = 'active'
+               AND ((r.to_kind = e.from_kind AND r.to_id = e.from_id)
+                 OR (r.to_kind = e.to_kind AND r.to_id = e.to_id))
+           )
+         ORDER BY e.confidence DESC, e.created_at DESC
+         LIMIT ?`,
+      ).all(...params)
+      return rows.map((row) => ({
+        id: row.id,
+        fromKind: row.from_kind,
+        fromId: row.from_id,
+        toKind: row.to_kind,
+        toId: row.to_id,
+        note: row.note ?? '',
+        weight: row.confidence ?? 0.6,
+        createdAt: row.created_at,
+      }))
     },
 
     async setFacets(memoryKind, memoryId, facets) {
@@ -1225,6 +1353,7 @@ function mapEvent(row) {
     payload: JSON.parse(row.payload),
     sessionId: row.session_id,
     refs: JSON.parse(row.refs ?? '[]'),
+    consolidatedAt: row.consolidated_at ?? null,
   }
 }
 
@@ -1282,6 +1411,21 @@ function mapFact(row) {
     source: row.source,
     eventIds: JSON.parse(row.event_ids ?? '[]'),
     rawRefs: JSON.parse(row.raw_refs ?? '[]'),
+    validFrom: row.valid_from ?? row.first_seen ?? null,
+    validUntil: row.valid_until ?? null,
+    supersededBy: row.superseded_by ?? null,
+    factStatus: row.fact_status ?? 'active',
+  }
+}
+
+function mapStability(row) {
+  return {
+    kind: row.memory_kind,
+    id: row.memory_id,
+    stability: row.stability,
+    lastActiveTs: row.last_active_ts,
+    exposedStreak: row.exposed_streak ?? 0,
+    lastExposedTs: row.last_exposed_ts ?? null,
   }
 }
 

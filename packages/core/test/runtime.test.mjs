@@ -791,7 +791,7 @@ test('向量签名：同名模型 digest 变化时旧向量失效并重建', asy
   assert.ok(store.countMemoryVectors({ model: 'sha256:v2' }) > 0)
 })
 
-test('夜睡：全量补齐向量、清理窗口外旧向量并记录进度', async (t) => {
+test('夜睡：全量补齐向量并保留全历史旧向量，记录进度', async (t) => {
   const { rt, store } = await setup(t, {
     embedder: fakeEmbedder(),
     seed: { 'embed.config': { model: 'fake-embed' } },
@@ -822,8 +822,8 @@ test('夜睡：全量补齐向量、清理窗口外旧向量并记录进度', as
   const result = await rt.consolidate('night', NOW)
   assert.equal(result.embedIndex.error, undefined)
   assert.ok(result.embedIndex.indexed >= 1)
-  assert.equal(result.embedIndex.pruned, 1)
-  assert.equal(store.countMemoryVectors({ model: 'sha256:v1' }), result.embedIndex.indexed)
+  assert.equal(result.embedIndex.pruned, 0, '保留 30 天外远期向量，不删')
+  assert.ok(store.countMemoryVectors({ model: 'sha256:v1' }) >= 2)
   const progress = rt.snapshot().sleepProgress
   assert.equal(progress.running, false)
   assert.equal(progress.step, 'done')
@@ -1698,17 +1698,22 @@ test('自动唤醒写网格/命中事件，agent 可写时间轴节点', async (
   assert.equal(marks[0].payload.tag, 'decision')
 })
 
-test('L0 注入冷区线索', async (t) => {
+test('L0 注入冷区线索：无线索不打扰，有线索命中时浮现', async (t) => {
   const prompts = []
   const runner = async ({ prompt }) => {
     prompts.push(prompt)
-    return { tokens: 0, sessionId: 's1' }
+    return { tokens: 0, sessionId: `s${prompts.length}` }
   }
-  const { rt, store } = await setup(t, { runner })
+  const { rt, store } = await setup(t, { runner, rotateSession: async () => {} })
   await store.appendCold({ keyword: '显卡', label20: '显卡散热坏了', lastTs: NOW - DAY, importance: 0.5 })
   await rt.tick()
-  assert.match(prompts[0], /冷区线索/)
-  assert.match(prompts[0], /显卡/)
+  assert.doesNotMatch(prompts[0], /冷区线索/, '无 cue 唤醒不主动倾倒冷区线索')
+
+  await rt.consolidate('rest', NOW + MIN)
+  await store.appendEvent({ id: 'ev_gpu', ts: NOW + 2 * MIN, kind: 'message', source: 'bili', payload: { text: '显卡又响了' } })
+  await rt.tick()
+  assert.match(prompts[1], /冷区线索/)
+  assert.match(prompts[1], /显卡/)
 })
 
 test('换会话后重新注入一次 L0', async (t) => {

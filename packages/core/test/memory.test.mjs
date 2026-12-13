@@ -138,12 +138,39 @@ test('L0 为「cue 命中但历史最冷」保留一个位置', () => {
   assert.ok(l0.entries.some((e) => e.id === 'cold'))
 })
 
-test('冷区线索最多 8 条，措辞带低保真限定', () => {
+test('冷区线索最多 3 条，措辞带低保真限定', () => {
   const cold = Array.from({ length: 12 }, (_, i) => ({ keyword: `线索${i}`, lastTs: NOW, label20: `显卡${i}` }))
   const l0 = buildL0({ recalled: [], cold, now: NOW })
-  assert.equal(l0.coldCount, 8)
+  assert.equal(l0.coldCount, 3)
   assert.ok(l0.text.includes('细节已不可考'))
   assert.ok(l0.text.includes('不得作为行动依据'))
+})
+
+test('selectL0：冷区线索仅在线索命中时浮现', () => {
+  const cold = [
+    { keyword: '显卡', lastTs: NOW, label20: '显卡散热坏了' },
+    { keyword: '耳机', lastTs: NOW, label20: '蓝牙耳机丢了' },
+  ]
+  const uncued = selectL0({ items: [], cue: {}, cold, now: NOW })
+  assert.equal(uncued.coldCount, 0)
+  const cued = selectL0({ items: [], cue: { text: '显卡最近又响了' }, cold, now: NOW })
+  assert.equal(cued.coldCount, 1)
+  assert.ok(cued.text.includes('显卡散热坏了'))
+  assert.ok(!cued.text.includes('蓝牙耳机丢了'))
+})
+
+test('collectMemoryItems：可排除今日 journal 避免与 prelude 重复', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'living-memory-'))
+  const store = createStore({ path: join(dir, 'life.db') })
+  t.after(async () => {
+    await store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  await store.appendJournalEntry({ id: 'jr_today', date: '2026-11-17', ts: NOW, text: '今天写了一段日记' })
+  await store.appendJournalEntry({ id: 'jr_prev', date: '2026-11-16', ts: NOW - 86400000, text: '昨天的日记' })
+  const items = collectMemoryItems(store, { now: NOW, excludeJournalDate: '2026-11-17' })
+  assert.ok(!items.some((item) => item.id === 'jr_today'))
+  assert.ok(items.some((item) => item.id === 'jr_prev'))
 })
 
 test('导入内容不直接进 L0', () => {

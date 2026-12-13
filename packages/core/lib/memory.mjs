@@ -5,8 +5,8 @@ import { classifyLayer, decayedStrength } from './layers.mjs'
 import { recall } from './recall.mjs'
 import { MEMORY_DEFAULTS } from './memory-config.mjs'
 
-export const L0_DEFAULT_TOKENS = 3000
-export const COLD_CLUE_MAX = 8
+export const L0_DEFAULT_TOKENS = 800
+export const COLD_CLUE_MAX = 3
 
 /** Authored-finite event sources that may become memory; operational logs stay in the ledger. */
 export const MEMORY_EVENT_KINDS = Object.freeze(['message', 'notice', 'agent_mark', 'import'])
@@ -46,14 +46,32 @@ function metaFor(kind, title, text) {
   return false
 }
 
-export function collectMemoryItems(store, { now = Date.now(), since = null, limit = 500 } = {}) {
+export function collectMemoryItems(store, {
+  now = Date.now(),
+  since = null,
+  limit = 500,
+  excludeJournalDate = null,
+  includeConsolidated = false,
+  includeHistoricalFacts = false,
+} = {}) {
+  const stabilities = typeof store.listMemoryStabilities === 'function' ? store.listMemoryStabilities() : new Map()
+  const attachStability = (item) => {
+    const state = stabilities.get(`${item.kind}:${item.id}`)
+    if (!state) return item
+    return {
+      ...item,
+      stability: state.stability,
+      lastActiveTs: state.lastActiveTs,
+      exposedStreak: state.exposedStreak,
+    }
+  }
   const items = []
-  for (const event of store.listEvents({ since, kinds: MEMORY_EVENT_KINDS, limit, order: 'desc' })) {
+  for (const event of store.listEvents({ since, kinds: MEMORY_EVENT_KINDS, onlyUnconsolidated: !includeConsolidated, limit, order: 'desc' })) {
     const imported = event.kind === 'import' || event.source === 'import'
     const body = event.payload?.text ?? JSON.stringify(event.payload ?? {})
     const replyTo = event.payload?.meta?.reply_to
     const text = replyTo ? `${body}（回复目标: ${replyTo}）` : body
-    items.push({
+    items.push(attachStability({
       id: event.id,
       kind: imported ? 'fact' : event.kind,
       layer: imported ? 'L3' : classifyLayer({ kind: event.kind, text }),
@@ -70,12 +88,12 @@ export function collectMemoryItems(store, { now = Date.now(), since = null, limi
       drivesAction: !imported,
       origin: imported ? 'import' : 'observed',
       meta: metaFor(imported ? 'fact' : event.kind, undefined, text),
-    })
+    }))
   }
   const normalizedJournalRefs = new Set(store.listJournalRawIds())
   for (const episode of store.listEpisodes({ limit, order: 'desc' })) {
     const text = [episode.title, episode.summary].filter(Boolean).join('：')
-    items.push({
+    items.push(attachStability({
       id: episode.id,
       kind: 'episode',
       layer: 'L2',
@@ -91,11 +109,11 @@ export function collectMemoryItems(store, { now = Date.now(), since = null, limi
       drivesAction: true,
       origin: 'observed',
       meta: metaFor('episode', episode.title, text),
-    })
+    }))
   }
-  for (const fact of store.listFacts({ limit })) {
+  for (const fact of store.listFacts({ status: includeHistoricalFacts ? null : 'active', limit })) {
     const text = `${fact.subject} ${fact.predicate} ${fact.object}`.trim()
-    items.push({
+    items.push(attachStability({
       id: fact.id,
       kind: 'fact',
       layer: classifyLayer({ kind: 'fact', text }),
@@ -111,12 +129,16 @@ export function collectMemoryItems(store, { now = Date.now(), since = null, limi
       drivesAction: true,
       origin: 'observed',
       meta: metaFor('fact', fact.subject, text),
-    })
+      factStatus: fact.factStatus ?? 'active',
+      validFrom: fact.validFrom ?? null,
+      validUntil: fact.validUntil ?? null,
+    }))
   }
   for (const entry of store.listJournalEntries({ limit: JOURNAL_ITEM_LIMIT })) {
     if (since != null && entry.ts < since) continue
+    if (excludeJournalDate && entry.date === excludeJournalDate) continue
     if (normalizedJournalRefs.has(entry.id)) continue
-    items.push({
+    items.push(attachStability({
       id: entry.id,
       kind: 'journal',
       layer: 'L5',
@@ -131,7 +153,7 @@ export function collectMemoryItems(store, { now = Date.now(), since = null, limi
       drivesAction: true,
       origin: 'journal',
       recallChannels: ['R1', 'R5', 'R6', 'R8'],
-    })
+    }))
   }
   return items
 }
@@ -157,7 +179,8 @@ export function selectL0({
   const result = recall({ items: eligible, cue, mood, channels, topK: limit, now, rng, params })
   expandGraph(result, eligible, edgesFor, { limit, now, enabled: channels.length === 0 || channels.includes('G1'), params })
   const coldest = coldestCueHit(eligible, result.recalled, cue, now, params)
-  const l0 = buildL0({ recalled: result.recalled, partialHits: result.partialHits, cold, coldest, budgetTokens, now, tzOffsetMinutes, params })
+  const cuedCold = filterColdByCue(cold, cue)
+  const l0 = buildL0({ recalled: result.recalled, partialHits: result.partialHits, cold: cuedCold, coldest, budgetTokens, now, tzOffsetMinutes, params })
   return { ...l0, recall: result }
 }
 
@@ -265,10 +288,43 @@ function localDate(ts, tzOffsetMinutes) {
   return new Date(ts + tz * 60000).toISOString().slice(0, 10)
 }
 
+const KIND_LABELS = Object.freeze({
+  fact: '事实',
+  episode: '经历',
+  journal: '日记',
+})
+
 export function formatEntry(entry, tzOffsetMinutes = null) {
   const date = Number.isFinite(entry.ts) ? localDate(entry.ts, tzOffsetMinutes) : '—'
   const text = String(entry.text ?? '').replace(/\s+/g, ' ').trim()
-  return `- [${date}] ${text}`
+  const label = KIND_LABELS[entry.kind]
+  return label ? `- [${date} ${label}] ${text}` : `- [${date}] ${text}`
+}
+
+/** Zero-token check for which injected L0 entries were actually used in the agent's reply. */
+export function detectUsedL0Entries(entries = [], responseText = '') {
+  const reply = String(responseText ?? '').toLowerCase()
+  if (!reply || !entries.length) return []
+  const used = []
+  for (const entry of entries) {
+    const tokens = tokenizeCue(entry.text ?? '', 24).filter((t) => t.length >= 2)
+    if (!tokens.length) continue
+    let hits = 0
+    for (const token of tokens) {
+      if (reply.includes(token)) hits += 1
+      if (hits >= 2) break
+    }
+    if (hits >= 2 || (tokens.length === 1 && hits === 1)) used.push(entry)
+  }
+  return used
+}
+export function filterColdByCue(cold = [], cue = {}) {
+  const tokens = tokenizeCue([cue?.text ?? '', ...(cue?.entities ?? [])].join(' '))
+  if (!tokens.length || !cold.length) return []
+  return cold.filter((row) => {
+    const haystack = [row?.keyword, row?.label20].filter(Boolean).join(' ')
+    return overlapScore(tokens, haystack) > 0
+  })
 }
 
 export function formatCold(row, tzOffsetMinutes = null) {

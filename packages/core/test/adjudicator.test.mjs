@@ -58,7 +58,7 @@ test('判决器：正常返回 pass 判定并归档会话', async () => {
   assert.equal(created.length, 1)
   assert.equal(created[0].meta.agentPreset, 'living-judge')
   assert.equal(created[0].agentOptions.provider, 'p')
-  assert.equal(created[0].agentOptions.reasoningEffort, 'low')
+  assert.equal(created[0].agentOptions.reasoningEffort, undefined, '判决器不透传主模型推理力度')
   assert.equal(created[0].setup, setup, '判决会话必须挂工具清空器')
   assert.equal(archived.length, 1)
   assert.ok(archived[0].startsWith('living_adjudicate_'))

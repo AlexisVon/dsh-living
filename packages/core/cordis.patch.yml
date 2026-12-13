@@ -12,10 +12,10 @@
         tickMs: 60000
         nightAt: '03:30'
         nightWindowMinutes: 360
-        l0Tokens: 3000
+        l0Tokens: 800
         memoryParamsJson: '{}'
         dailyTokens: 2000000
-        roundTokens: 700000
+        roundTokens: 64000
         selfWakeLimit: 12
         personaMaxChars: 6000
         roundTimeoutMs: 600000

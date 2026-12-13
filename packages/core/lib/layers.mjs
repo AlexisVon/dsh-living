@@ -4,8 +4,20 @@ import { MEMORY_DEFAULTS } from './memory-config.mjs'
 
 const DAY_MS = 86400000
 const PERMANENT_HALF_LIFE_DAYS = 3650
+const FSRS_FACTOR = 19 / 81
+const FSRS_DECAY = -0.5
 
 export const DEMOTE_STRENGTH = MEMORY_DEFAULTS.demoteStrength
+
+export const FSRS_DEFAULTS = Object.freeze({
+  s0L2: 7,
+  s0L3: 60,
+  s0L4: 365,
+  s0Topic: 3,
+  gamma: 1.0,
+  maxStability: 3650,
+  rifFactor: 0.92,
+})
 
 export const LAYERS = Object.freeze({
   L2: { id: 'L2', name: '情节记忆' },
@@ -53,13 +65,50 @@ export function isPermanent(item) {
   return item?.permanent === true || LAYERS[item?.layer]?.permanent === true
 }
 
+export function initialStability(item, params = MEMORY_DEFAULTS) {
+  if (Number.isFinite(item?.stability) && item.stability > 0) return item.stability
+  if (String(item?.kind) === 'topic') {
+    return FSRS_DEFAULTS.s0Topic * (params.halfLifeTopic / MEMORY_DEFAULTS.halfLifeTopic)
+  }
+  const layer = LAYERS[classifyLayer(item)]
+  if (layer?.permanent) return FSRS_DEFAULTS.maxStability
+  const scale = Number.isFinite(item?.importance) ? 0.6 + 0.8 * clamp(item.importance, 0, 1) : 1
+  if (layer?.id === 'L2') return FSRS_DEFAULTS.s0L2 * (params.halfLifeL2 / MEMORY_DEFAULTS.halfLifeL2) * scale
+  if (layer?.id === 'L3') return FSRS_DEFAULTS.s0L3 * (params.halfLifeL3 / MEMORY_DEFAULTS.halfLifeL3) * scale
+  if (layer?.id === 'L4') return FSRS_DEFAULTS.s0L4 * (params.halfLifeL4 / MEMORY_DEFAULTS.halfLifeL4)
+  return FSRS_DEFAULTS.s0L2
+}
+
+/** FSRS-4.5 power-law retrievability R(t, S) = (1 + (19/81) * t / S)^(-0.5). */
+export function retrievability(days, stability) {
+  if (!Number.isFinite(stability) || stability <= 0) return 0
+  if (!Number.isFinite(days) || days <= 0) return 1
+  return Math.pow(1 + FSRS_FACTOR * (days / stability), FSRS_DECAY)
+}
+
+/** FSRS spacing gain: negligible at R≈0.99, strongest when actively recalled near forgetting. */
+export function nextStability(stability, currentR, { gamma = FSRS_DEFAULTS.gamma, maxStability = FSRS_DEFAULTS.maxStability } = {}) {
+  const s = Math.max(1, Number(stability) || FSRS_DEFAULTS.s0L2)
+  const r = clamp(Number(currentR), 0.01, 1)
+  const gain = 1 + gamma * Math.pow(s, -0.2) * (Math.exp(1 - r) - 1)
+  return clamp(s * gain, 1, maxStability)
+}
+
+/** Exposure fatigue breaks the Matthew effect when L0 injects an item repeatedly without active use. */
+export function exposureFatigueFactor(exposedStreak) {
+  const streak = Math.max(0, Number(exposedStreak) || 0)
+  return streak >= 3 ? Math.pow(0.7, streak - 2) : 1
+}
+
 export function decayedStrength(entry, now, params = MEMORY_DEFAULTS) {
   const strength0 = clamp(Number(entry?.strength0 ?? params.strength0), 0, params.strengthCap)
   if (isPermanent(entry)) return strength0
-  const days = Math.max(0, (now - (entry.lastTs ?? entry.ts ?? now)) / DAY_MS)
-  const base = halfLifeDays(entry, params)
-  const slowed = base * (1 + 0.5 * Math.log(1 + Math.max(0, Number(entry.rehearsal) || 0)))
-  return clamp(strength0 * Math.exp(-days / slowed), 0, params.strengthCap)
+  const anchorTs = entry?.lastActiveTs ?? entry?.lastTs ?? entry?.ts ?? now
+  const days = Math.max(0, (now - anchorTs) / DAY_MS)
+  const baseStability = Number.isFinite(entry?.stability) && entry.stability > 0
+    ? entry.stability
+    : initialStability(entry, params) * (1 + 0.5 * Math.log(1 + Math.max(0, Number(entry?.rehearsal) || 0)))
+  return clamp(strength0 * retrievability(days, baseStability), 0, params.strengthCap)
 }
 
 export function recencyScore(item, now, params = MEMORY_DEFAULTS) {

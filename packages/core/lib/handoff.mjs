@@ -77,7 +77,6 @@ export function createHandoffCompressor(ctx, { workspace, presetId, setup = null
         agentOptions: {
           provider: selection.provider,
           model: selection.model,
-          ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
         },
         signal: controller.signal,
         ...(setup ? { setup } : {}),

@@ -45,10 +45,13 @@ export function selectDemotions(entries, { now = Date.now(), threshold = MEMORY_
   const rows = []
   for (const entry of entries) {
     if (!isDemotionCandidate(entry, now, threshold, params)) continue
-    const text = String(entry.text ?? '')
+    const text = String(entry.text ?? '').replace(/\s+/g, ' ').trim()
     const keywords = pickKeywords(text, maxKeywords)
     const refs = (entry.eventRefs ?? []).slice(0, 3)
-    const label20 = text.replace(/\s+/g, ' ').slice(0, 20)
+    // Encoding-specificity clue pack: optional [who/scene] anchor + concise gist (<=55 chars).
+    const who = Array.isArray(entry.facets?.who) && entry.facets.who.length ? entry.facets.who.slice(0, 2).join('/') : ''
+    const gist = text.slice(0, 30)
+    const label20 = (who ? `[${who}] ${gist}` : gist).slice(0, 55)
     if (!keywords.length) {
       rows.push({ keyword: label20 || entry.id, eventIds: refs, label20, lastTs: entry.lastTs ?? entry.ts, importance: entry.importance ?? 0, fidelity: 'low' })
       continue

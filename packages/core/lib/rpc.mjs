@@ -247,11 +247,11 @@ export function createAdminRpc({
         return ok(runtime.service().stats({ days: payload?.days ?? 1 }))
       }
       if (endpoint === 'approve') {
-        await store.approveOutbox(requiredId(payload), Date.now())
+        await store.approveOutbox(requiredId(payload))
         return ok({ ok: true })
       }
       if (endpoint === 'reject') {
-        await store.rejectOutbox(requiredId(payload), payload?.reason ?? 'rejected by user', Date.now())
+        await store.rejectOutbox(requiredId(payload), payload?.reason ?? 'rejected by user')
         return ok({ ok: true })
       }
       if (endpoint === 'gems') {

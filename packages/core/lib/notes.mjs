@@ -114,14 +114,14 @@ export function formatCapacity(summary) {
   return `S ${summary.persistent}/${summary.persistentMax} · A ${summary.tempToday}/${summary.tempPerDay} · B ${summary.tempYesterday}（只读）`
 }
 
-export function formatNotesPrompt({ persistent = [], today = [], yesterday = [], limits = NOTES_LIMITS } = {}) {
+export function formatNotesPrompt({ persistent = [], today = [], yesterday = [], limits = NOTES_LIMITS, includeYesterday = true } = {}) {
   if (persistent.length + today.length + yesterday.length === 0) return ''
   const summary = summarizeNotes({ persistent, today, yesterday, limits })
   const core = persistent.filter((note) => note.core === true)
   const keywords = listNoteKeywords({ persistent, today, yesterday })
   const lines = [
     `## 笔记（${formatCapacity(summary)}）`,
-    'S 持久（core 全文注入，其余按关键词索引查）/ A 今天临时（全文）/ B 昨天临时（全文，只读；要复用请新写 S/A）。',
+    'S 持久（core 全文注入，其余按关键词索引查）/ A 今天临时（全文）/ B 昨天临时（只读；日内首次清醒注入，其余按索引查）。',
   ]
   if (core.length > 0) {
     lines.push('### core')
@@ -134,7 +134,7 @@ export function formatNotesPrompt({ persistent = [], today = [], yesterday = [],
     lines.push('### A 今天')
     for (const note of today) lines.push(formatNoteLine(note, `A${note.seq}`))
   }
-  if (yesterday.length > 0) {
+  if (includeYesterday && yesterday.length > 0) {
     lines.push('### B 昨天（只读）')
     for (const note of yesterday) lines.push(formatNoteLine(note, `B${note.seq}`))
   }

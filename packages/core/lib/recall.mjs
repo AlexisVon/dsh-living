@@ -4,7 +4,7 @@
  */
 
 import { overlapScore, tokenizeCue } from './text.mjs'
-import { decayedStrength, recencyScore, rehearsalScore } from './layers.mjs'
+import { decayedStrength, exposureFatigueFactor, recencyScore, rehearsalScore } from './layers.mjs'
 import { MEMORY_DEFAULTS } from './memory-config.mjs'
 
 export const RECALL_WEIGHTS = Object.freeze({
@@ -94,7 +94,9 @@ export function recall({
     if (target && String(item.target ?? '') === target) relevance = Math.max(relevance, 0.95)
     if (can('R1') && relevance > 0 && cueHit) why.push(`R1:cued_by=${cueHit}`)
 
-    if (can('R2') && moodKeys.length && item.affect && Object.keys(item.affect).length) {
+    // Prune R2 mood-congruent recall from cued queries and factual/procedural (L3/L4) layers.
+    const allowMoodChannel = can('R2') && !cueMode && item.layer !== 'L3' && item.layer !== 'L4'
+    if (allowMoodChannel && moodKeys.length && item.affect && Object.keys(item.affect).length) {
       emo = cosine(mood, item.affect)
       if (emo > R2_MIN) {
         const top = Object.keys(item.affect).sort((a, b) => item.affect[b] - item.affect[a])[0]
@@ -141,9 +143,10 @@ export function recall({
       }
     }
 
-    const score = cueMode
+    const rawScore = cueMode
       ? cueScore({ item, relevance, sal, rec, emo, strength, params, tieMax })
       : legacyScore({ item, emo, sal, rec, ctx, strength, weights, params })
+    const score = round3(rawScore * exposureFatigueFactor(item.exposedStreak))
 
     if (can('R8') && allowPartial && cueTokens.length) {
       const overlap = overlapScore(cueTokens, haystack)

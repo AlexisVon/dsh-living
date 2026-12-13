@@ -72,11 +72,11 @@ export async function importLegacyPersonaFiles(store, home, { now = Date.now() }
   }
 }
 
-export function assemblePersona({ charter = '', self = '', journal = '' }, { maxChars = PERSONA_LIMITS.maxChars } = {}) {
+export function assemblePersona({ charter = '', self = '', journal = '' }, { maxChars = PERSONA_LIMITS.maxChars, includeJournal = true } = {}) {
   const sections = [
     { title: '你是谁（charter，只读；不得改写）', body: String(charter).trim(), keep: true },
     { title: '你最近的样子（self，每晚重写）', body: String(self).trim(), keep: false },
-    { title: '今天（journal）', body: String(journal).trim(), keep: false },
+    { title: '今天（journal）', body: includeJournal ? String(journal).trim() : '', keep: false },
   ]
   let text = render(sections)
   let truncated = false

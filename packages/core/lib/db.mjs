@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 export function openDatabase(path, { readOnly = false, busyTimeoutMs = 3000 } = {}) {
   if (typeof path !== 'string' || path === '') throw new RangeError('数据库路径必填')
@@ -353,6 +353,28 @@ const MIGRATIONS = [
         '[]',
       )
     }
+  },
+  (db) => {
+    const hasColumn = (table, name) => db.prepare(`PRAGMA table_info(${table})`).all().some((row) => row.name === name)
+    if (!hasColumn('events', 'consolidated_at')) db.exec('ALTER TABLE events ADD COLUMN consolidated_at INTEGER')
+    if (!hasColumn('facts', 'valid_from')) db.exec('ALTER TABLE facts ADD COLUMN valid_from INTEGER')
+    if (!hasColumn('facts', 'valid_until')) db.exec('ALTER TABLE facts ADD COLUMN valid_until INTEGER')
+    if (!hasColumn('facts', 'superseded_by')) db.exec('ALTER TABLE facts ADD COLUMN superseded_by TEXT')
+    if (!hasColumn('facts', 'fact_status')) db.exec("ALTER TABLE facts ADD COLUMN fact_status TEXT NOT NULL DEFAULT 'active'")
+    db.exec(`
+      UPDATE facts SET valid_from = first_seen WHERE valid_from IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_facts_status_subject ON facts(fact_status, subject);
+
+      CREATE TABLE IF NOT EXISTS memory_stability (
+        memory_kind TEXT NOT NULL,
+        memory_id TEXT NOT NULL,
+        stability REAL NOT NULL,
+        last_active_ts INTEGER NOT NULL,
+        exposed_streak INTEGER NOT NULL DEFAULT 0,
+        last_exposed_ts INTEGER,
+        PRIMARY KEY (memory_kind, memory_id)
+      );
+    `)
   },
 ]
 

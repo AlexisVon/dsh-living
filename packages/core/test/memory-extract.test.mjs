@@ -108,3 +108,22 @@ test('memory-extract：maxItems/maxEdges 可覆盖', () => {
   assert.equal(result.items.length, 2)
   assert.equal(result.edges.length, 1)
 })
+
+test('memory-extract：剥离 reasoning 并截断 tool_result', () => {
+  const prompt = buildMemoryPrompt({
+    segments: [{
+      id: 'raw_s2',
+      kind: 'night',
+      tsStart: 100,
+      tsEnd: 200,
+      payload: {
+        messages: [
+          { role: 'assistant', ts: 100, text: '结论', reasoning: '不应该进入整理 prompt 的内心独白' },
+          { role: 'tool_result', ts: 200, text: 'x'.repeat(800) },
+        ],
+      },
+    }],
+  })
+  assert.doesNotMatch(prompt, /不应该进入整理/)
+  assert.doesNotMatch(prompt, new RegExp('x'.repeat(401)))
+})

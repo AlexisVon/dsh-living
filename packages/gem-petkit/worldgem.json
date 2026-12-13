@@ -1,8 +1,8 @@
 {
   "id": "petkit",
   "name": "小佩喂食器",
-  "version": "0.1.3",
-  "engines": { "dsh-living": ">=0.3.0 <0.4.0" },
+  "version": "0.1.4",
+  "engines": { "dsh-living": ">=0.3.0 <1.0.0" },
   "description": "小佩 D4H 单仓摄像头版：状态（粮仓有/无 + 碗里百分比）、出粮、进食记录与计划；重要异常唤醒，其余按需拉取。",
   "mcp": {
     "command": "node",

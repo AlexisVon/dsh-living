@@ -69,9 +69,10 @@ export function localStamp(ts, tzOffsetMinutes = -new Date().getTimezoneOffset()
   return new Date(ts + tzOffsetMinutes * 60000).toISOString().slice(0, 16).replace('T', ' ')
 }
 
-export function situationLine({ now, tzOffsetMinutes }) {
+export function situationLine({ now, tzOffsetMinutes, moodTag = '' }) {
   const tz = tzOffsetMinutes ?? -new Date().getTimezoneOffset()
-  return `时间：${localStamp(now, tz)}（UTC${tz >= 0 ? '+' : ''}${tz / 60}）`
+  const base = `时间：${localStamp(now, tz)}（UTC${tz >= 0 ? '+' : ''}${tz / 60}）`
+  return moodTag ? `${base} · 心境：${moodTag}` : base
 }
 
 export function triggerInstruction(decision) {
@@ -84,7 +85,10 @@ export function triggerInstruction(decision) {
     return `有 ${count} 条新的外部事件。先判断是否值得回应；不值得就记一笔然后结束。`
   }
   if (decision.trigger === 'auto') {
-    return '你被自动戳醒了；没有到期日程，也没有必须回应的事件。想做点什么就做，不想就结束本轮。'
+    const hint = String(decision.detail?.wakeHint ?? '').trim()
+    return hint
+      ? `${hint} 若想处理就顺手做或排个日程，不想就结束本轮。`
+      : '你被自动戳醒了；没有到期日程，也没有必须回应的事件。想做点什么就做，不想就结束本轮。'
   }
   if (decision.trigger === 'heartbeat' && decision.detail?.explore) {
     return '你醒着，且没有待办。可以做一件自己觉得值得做的事；没有就结束本轮。'

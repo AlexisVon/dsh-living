@@ -1,5 +1,26 @@
 # Changelog
 
+## dsh-gem-petkit 0.1.4 — 2026-12-13
+
+- 兼容 `dsh-living 0.4.x`：`worldgem.json` 的 `engines.dsh-living` 从 `>=0.3.0 <0.4.0` 放宽为 `>=0.3.0 <1.0.0`。
+
+## 0.4.1 — 2026-12-13
+
+- 情绪与显著度（P2）：裁剪空转 `R2` 情绪同频出有 `cue` 查询与 `L3/L4` 事实/程序召回；新增零成本 2D 心境状态机（`mood.mjs`，15h 半衰期回归温和基线 + 24h 持续低落反反刍护栏，并在 `## 现在` 附极简心境标签）；夜间巩固 `episode` 时以客观显著度（新颖度/反馈/重要度）调制初始 FSRS 稳定性。
+- 动态唤醒调度器（P2）：新增零模型成本融合调度器（`circadian.mjs`），结合 Borbély 双过程（安静日基线 ~9 次/天、25min 醒后不应期、日预算稳态衰减）+ 次临界 Hawkes 互动余震（分支比 0.6）+ Zeigarnik 未竟张力（读取未解决且未排期的 `open_loop` 边，排定日程或解决即归零），抽中时通过 `wakeHint` 透传唤醒意图给 `## 本轮`。
+- 编码特异性冷区线索与长期免疫（P2）：冷区降维线索附带 `[人物锚点]` 与核心梗概（≤55 字）；新增全链路污点传播隔离（含外部不可信输入轮次硬性禁止写 `self` 与 `S-core` 规则）；夜睡新增每周人格锚点漂移审计（偏离 ≥0.85 写 `persona_drift_alert`）。
+
+## 0.4.0 — 2026-12-13
+
+- 记忆焦点与前缀缓存（P0）：日内冻结静态 `prelude`（移出动态追加的今日 `journal`，新会话首轮附极简目录并新增只读工具 `living_journal_read` 按需展开）；`l0TopK` 收紧至 5、`l0Tokens` 默认 800、`roundTokens` 上下文轮换阈值默认下调至 64k（范围 48k–800k）；昨日只读笔记 B 仅日内首次清醒注入；冷区线索改为仅在当前 cue 命中时浮现（上限 3 条），L0 按触发源感知驱动构造 cue 并标 `[事实]/[经历]/[日记]`；夜间取消 30 天向量清理，保留全历史向量。
+- 记忆演化与中速检索（P1，schema v12，零新增外部依赖）：
+  - CLS 原始事件归档：`events.consolidated_at` 标记夜睡巩固后的原始事件退出 L0 召回池，保留在档案层供溯源。
+  - FSRS-4.5 幂律遗忘与反马太效应：新增 `memory_stability` 表，被动 L0 注入仅累 `exposed_streak`（连续 ≥3 次未用触发曝光疲劳降权），仅回复真实命中时按间隔公式提升稳定性，并对同轮未采纳竞争条目做轻量 RIF 抑制（`0.92×`）。
+  - 双时态 `facts` 与夜间批量隐式冲突裁决：`facts` 新增 `valid_from/valid_until/superseded_by/fact_status`，L0 仅召回 `active`；夜间抽取附带本地预筛存量事实，0 额外 LLM 调用输出 `supersede/dispute` 非破坏性失效并建 `contradicts` 边。
+  - 本地零模型成本中速混合检索：新增 `living_memory_search` 工具（`memory_fts` CJK 双字 + 全历史向量余弦 RRF 融合 + 2-step 轻量 PPR 图扩散 + 双时态过滤）。
+- 降耗与 UI 精简：非首轮跳过 L0 查库打分；`memory-extract` 剥离 `reasoning` 并截断 `tool_result`；`memory-extract / handoff / adjudicator` 不再透传主模型 `reasoningEffort`；`selfBudgetTokens` 默认 2M、`startupRound` 默认 `false`；配置页收敛为 4 张主卡片（作息与夜睡三档活跃度预设 / 预算与会话 / 外发安全 / 数据与备份），底层与调试参数折叠进「高级与调试配置」。
+- 归档演进依据文档：`docs/v0.4.x-演化依据.pdf`。
+
 ## 0.3.17 — 2026-11-27
 
 - 记忆整理：模型输出 JSON 解析失败时同轮自动重试一次（写 `memory_extract_retried` 事件，两次调用的 token 都计入预算）；仍失败才保留 pending、记失眠。修复 2026-11-27 凌晨两批输出语法错误（属性间全角逗号、facets 数组缺 `]`）导致 12 条 raw 失眠。

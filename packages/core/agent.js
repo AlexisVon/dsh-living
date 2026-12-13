@@ -38,6 +38,16 @@ export function apply(ctx) {
   }))
 
   ctx.tools.register(tool({
+    name: 'living_journal_read',
+    description: 'Read journal entries for a given local date (defaults to today).',
+    parameters: objectSchema({
+      date: { type: 'string', description: 'Optional YYYY-MM-DD local date; defaults to today.' },
+      limit: { type: 'number', description: 'Max entries, default 50.' },
+    }),
+    run: async (args) => JSON.stringify(living.readJournal(args), null, 2),
+  }))
+
+  ctx.tools.register(tool({
     name: 'living_write_self',
     description: 'Stage a new self.md during the sleep free phase. Only open during that phase; calling again replaces the staged text, which is committed once when the phase ends. Output the self body only.',
     parameters: objectSchema({ text: { type: 'string', description: 'New self body.' } }, ['text']),
@@ -195,6 +205,19 @@ export function apply(ctx) {
       },
     }, ['gem', 'to', 'visibility']),
     run: async (args) => JSON.stringify(await living.sendOutbound(args), null, 2),
+  }))
+
+  ctx.tools.register(tool({
+    name: 'living_memory_search',
+    description: 'Fast local hybrid memory search (FTS5 + vector cosine RRF + 2-step graph expansion, zero extra LLM tokens). Prefer this first for factual or cross-day lookups; use living_recollect only when deeper raw-transcript archaeology is needed.',
+    parameters: objectSchema({
+      query: { type: 'string', description: 'Natural-language query or keywords.' },
+      from: { type: 'number', description: 'Optional epoch ms lower bound.' },
+      to: { type: 'number', description: 'Optional epoch ms upper bound.' },
+      includeHistorical: { type: 'boolean', description: 'Include superseded/historical facts (default false).' },
+      limit: { type: 'number', description: 'Max results (1-20, default 8).' },
+    }, ['query']),
+    run: async (args) => JSON.stringify(await living.memorySearch(args)),
   }))
 
   ctx.tools.register(tool({
