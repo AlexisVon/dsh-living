@@ -367,6 +367,8 @@ export function createRuntime({
     }
 
     const previousAuto = clockState.auto
+    const previousLastWakeAt = clockState.lastWakeAt
+    const previousLastWakeKind = clockState.lastWakeKind
     const result = clock.tick(
       clockState,
       nowMs,
@@ -396,7 +398,8 @@ export function createRuntime({
       })
     }
     let decision = result.decision
-    if (config.dynamicWake === true && (decision.action === 'idle' || decision.trigger === 'auto')) {
+    const canDynamicWake = (decision.action === 'sleep' && decision.reason !== 'sleeping') || decision.trigger === 'auto'
+    if (config.dynamicWake === true && canDynamicWake) {
       const dtMs = lastDynamicTickAt != null ? Math.max(1000, Math.min(300000, nowMs - lastDynamicTickAt)) : (clockCfg.autoWake?.sampleSeconds ?? 30) * 1000
       lastDynamicTickAt = nowMs
       const recentEvents = store.listEvents({ since: nowMs - 6 * 3600000, kinds: ['message', 'notice'], limit: 50 })
@@ -412,12 +415,24 @@ export function createRuntime({
         tzOffsetMinutes: tz,
         hotRanges: clockCfg.autoWake?.hotRanges,
         coldRanges: clockCfg.autoWake?.coldRanges,
-        lastWakeAt: clockState.lastWakeAt,
+        normalExpected: clockCfg.autoWake?.normalExpected,
+        lastWakeAt: previousLastWakeAt,
         budgetRatio: dailyCap > 0 ? (budgetState.tokensUsed ?? 0) / dailyCap : 0,
         recentInteractionTs: recentEvents.map((e) => e.ts),
         openLoops,
       }, { dtMs, rng })
-      decision = dynamic ?? { action: 'idle', trigger: null, detail: null }
+      if (dynamic) {
+        decision = dynamic
+        clockState = { ...clockState, lastWakeAt: nowMs, lastWakeKind: 'auto' }
+      } else {
+        // Restore lastWakeAt if the legacy grid hit was suppressed by dynamicWake.
+        if (decision.trigger === 'auto') {
+          clockState = { ...clockState, lastWakeAt: previousLastWakeAt, lastWakeKind: previousLastWakeKind }
+        }
+        decision = { action: 'sleep', trigger: null, reason: 'auto_miss', detail: null }
+      }
+    } else if (config.dynamicWake === true) {
+      lastDynamicTickAt = nowMs
     }
     if (decision.trigger === 'auto') {
       await store.appendEvent({

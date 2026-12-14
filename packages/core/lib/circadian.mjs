@@ -42,6 +42,7 @@ export function computeWakeIntensity({
   tzOffsetMinutes = -new Date().getTimezoneOffset(),
   hotRanges = [[6, 8], [12, 14], [18, 24]],
   coldRanges = [[0, 6]],
+  normalExpected = null,
   lastWakeAt = null,
   budgetRatio = 0,
   recentInteractionTs = [],
@@ -53,11 +54,16 @@ export function computeWakeIntensity({
   const isHot = inRanges(hour, hotRanges)
   const isCold = inRanges(hour, coldRanges)
 
-  // Process C: circadian pacemaker
+  // Process C: circadian pacemaker scaled by configured activity preset (0.1 = standard)
   let circ = cfg.normalRate
   if (isDeepNight && !isHot) circ = cfg.deepNightRate
   else if (isHot) circ = cfg.hotRate
   else if (isCold) circ = cfg.coldRate
+  const parsedExpected = normalExpected == null ? null : Number(normalExpected)
+  const activityScale = parsedExpected != null && Number.isFinite(parsedExpected)
+    ? (parsedExpected <= 0 ? 0 : Math.min(2.5, Math.max(0.5, parsedExpected / 0.1)))
+    : 1
+  circ *= activityScale
 
   // Process S: homeostatic budget pressure
   const ratio = Math.min(1, Math.max(0, Number(budgetRatio) || 0))

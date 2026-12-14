@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2 — 2026-12-14
+
+- 紧急修复随机苏醒不触发的问题（`dynamicWake`）：
+  - `clock.tick()` 在清醒空闲时返回 `action: 'sleep'`（`reason: 'auto_miss' | 'auto_wait'`），而非 `'idle'`，导致 `runtime.mjs` 的 `dynamicWake` 分支跳过所有正常空闲 tick。
+  - 修复仅在旧网格偶然命中时才进入 `dynamicWake`、且 `clock.tick()` 已提前把 `lastWakeAt` 改写为当前时间导致 25 分钟不应期归零、几乎彻底压死随机唤醒的 bug；改回在清醒空闲 tick 正常采样，并在旧网格命中被动态调度器抑制时还原 `lastWakeAt` / `lastWakeKind`。
+  - `circadian.mjs` 接入已配置的 `autoWakeNormalExpected`（按标准档 `0.1` 比例缩放，范围 `0.5×–2.5×`，`0` 关闭），使界面三档活跃度预设与自定义期望真正生效。
+  - 新增端到端回归测试与多日虚拟时钟时间加速模拟测试（30 天蒙特卡洛 30s 步进：安静档 ~4.8 次/天、标准档 ~8.2 次/天、活跃档 ~15.0 次/天、高活跃 0.4 档 ~17.3 次/天）。
+
 ## dsh-gem-petkit 0.1.4 — 2026-12-13
 
 - 兼容 `dsh-living 0.4.x`：`worldgem.json` 的 `engines.dsh-living` 从 `>=0.3.0 <0.4.0` 放宽为 `>=0.3.0 <1.0.0`。

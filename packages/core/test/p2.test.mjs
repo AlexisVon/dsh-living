@@ -154,3 +154,131 @@ test('P2 每周人格锚点漂移审计：高度偏离 charter 时发 persona_dr
   assert.equal(alerts.length, 1)
   assert.ok(alerts[0].payload.drift >= 0.85)
 })
+
+function mulberry32(seed) {
+  let a = seed >>> 0
+  return () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+test('P2 dynamicWake 端到端回归：清醒空闲可唤醒、睡眠期静默、normalExpected 缩放', async (t) => {
+  // 1) normalExpected scaling
+  const quiet = computeWakeIntensity({ nowMs: NOW, tzOffsetMinutes: 480, normalExpected: 0.05 })
+  const std = computeWakeIntensity({ nowMs: NOW, tzOffsetMinutes: 480, normalExpected: 0.1 })
+  const high = computeWakeIntensity({ nowMs: NOW, tzOffsetMinutes: 480, normalExpected: 0.2 })
+  const capped = computeWakeIntensity({ nowMs: NOW, tzOffsetMinutes: 480, normalExpected: 0.4 })
+  const zero = computeWakeIntensity({ nowMs: NOW, tzOffsetMinutes: 480, normalExpected: 0 })
+  assert.ok(Math.abs(quiet.circ - std.circ * 0.5) < 1e-9)
+  assert.ok(Math.abs(high.circ - std.circ * 2.0) < 1e-9)
+  assert.ok(Math.abs(capped.circ - std.circ * 2.5) < 1e-9)
+  assert.equal(zero.circ, 0)
+
+  // 2) Awake-idle tick must trigger auto_hit when rng hits
+  let runs = 0
+  let clockNow = NOW
+  const home = mkdtempSync(join(tmpdir(), 'living-p2-dw-'))
+  const store = createStore({ path: join(home, 'life.db'), now: () => clockNow })
+  t.after(async () => {
+    await store.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  let rngVal = 0.0001
+  const rt = createRuntime({
+    home,
+    store,
+    now: () => clockNow,
+    tzOffsetMinutes: 480,
+    config: { tzOffsetMinutes: 480, dynamicWake: true },
+    runner: async () => {
+      runs += 1
+      return { tokens: 100, text: 'ok', sessionId: 's1' }
+    },
+    rotateSession: async () => {},
+    rng: () => rngVal,
+  })
+
+  await rt.tick()
+  assert.equal(runs, 1, '清醒空闲 tick 必须能触发 dynamicWake 唤醒')
+  const hits = store.listEvents({ kind: 'auto_hit', limit: 5 })
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0].payload.wakeSource, 'circadian')
+
+  // 3) Genuine sleep (sleepingUntil > now) must NOT trigger dynamicWake
+  const state = store.getState('clock')
+  await store.setState('clock', { ...state, sleepingUntil: clockNow + 3600000, sleepKind: 'night' })
+  const rt2 = createRuntime({
+    home,
+    store,
+    now: () => clockNow,
+    tzOffsetMinutes: 480,
+    config: { tzOffsetMinutes: 480, dynamicWake: true },
+    runner: async () => {
+      runs += 1
+      return { tokens: 100, text: 'ok', sessionId: 's2' }
+    },
+    rotateSession: async () => {},
+    rng: () => 0.0001,
+  })
+  clockNow += 60000
+  await rt2.tick()
+  assert.equal(runs, 1, '真正睡眠期间（reason=sleeping）禁止 dynamicWake 唤醒')
+})
+
+test('P2 dynamicWake 时间加速模拟（多日虚拟时钟 60s 步进）：日均唤醒次数符合期望', async (t) => {
+  async function simulateDays({ days, normalExpected, seed }) {
+    const startMs = Date.UTC(2026, 10, 17, -8) // 2026-11-17 00:00 UTC+8
+    let simNow = startMs
+    let wakes = 0
+    const home = mkdtempSync(join(tmpdir(), 'living-p2-sim-'))
+    const store = createStore({ path: join(home, 'life.db'), now: () => simNow })
+    t.after(async () => {
+      await store.close()
+      rmSync(home, { recursive: true, force: true })
+    })
+    const rt = createRuntime({
+      home,
+      store,
+      now: () => simNow,
+      tzOffsetMinutes: 480,
+      config: {
+        tzOffsetMinutes: 480,
+        dynamicWake: true,
+        clock: {
+          nightAtMinutes: 3 * 60 + 30,
+          nightWindowMinutes: 360,
+          autoWake: { sampleSeconds: 60, normalExpected },
+        },
+      },
+      runner: async () => {
+        wakes += 1
+        return { tokens: 1000, text: 'ok', sessionId: 'sim' }
+      },
+      rotateSession: async () => {},
+      rng: mulberry32(seed),
+    })
+
+    const stepMs = 60000
+    const totalSteps = (days * DAY) / stepMs
+    for (let i = 0; i < totalSteps; i += 1) {
+      simNow = startMs + i * stepMs
+      await rt.tick()
+    }
+    const autoHits = store.listEvents({ kind: 'auto_hit', limit: 500 }).length
+    return { wakes, autoHits, perDay: autoHits / days }
+  }
+
+  const quiet = await simulateDays({ days: 3, normalExpected: 0.05, seed: 20261213 })
+  assert.ok(quiet.perDay >= 2.5 && quiet.perDay <= 7.5, `安静档(0.05)日均唤醒应在 2.5~7.5，实测=${quiet.perDay.toFixed(2)}`)
+
+  const std = await simulateDays({ days: 3, normalExpected: 0.1, seed: 20261214 })
+  assert.ok(std.perDay >= 5.5 && std.perDay <= 12.5, `标准档(0.1)日均唤醒应在 5.5~12.5，实测=${std.perDay.toFixed(2)}`)
+
+  const active = await simulateDays({ days: 3, normalExpected: 0.4, seed: 20261215 })
+  assert.ok(active.perDay >= 12 && active.perDay <= 24, `高活跃档(0.4, 2.5x)日均唤醒应在 12~24，实测=${active.perDay.toFixed(2)}`)
+  assert.ok(quiet.perDay < std.perDay && std.perDay < active.perDay, `档位单调递增: quiet=${quiet.perDay.toFixed(2)} < std=${std.perDay.toFixed(2)} < active=${active.perDay.toFixed(2)}`)
+})
