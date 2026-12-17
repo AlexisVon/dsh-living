@@ -1,6 +1,6 @@
 /** Shared read-only memory tools; only the recollect subagent registers them. */
 
-import { findScope } from './host-scope.mjs'
+import { findScope, listTools } from './host-scope.mjs'
 import { MEMORY_TOOL_NAMES, RECOLLECT_SOURCES } from './recollect.mjs'
 
 export function registerMemoryTools(ctx, living, { context = null, internal = false } = {}) {
@@ -58,10 +58,10 @@ export function restrictToMemoryTools(agentCtx, label = '回想器') {
   const tools = agentCtx.get?.('tools') ?? agentCtx.tools
   const scope = findScope(agentCtx)
   if (!tools || scope === undefined) throw new Error(`${label}拿不到工具面`)
-  const names = tools.definitions(scope).map((definition) => definition.name)
+  const names = listTools(tools, scope).map((definition) => definition.name)
   const deny = names.filter((name) => !MEMORY_TOOL_NAMES.includes(name))
   if (deny.length > 0) tools.restrict({ deny })
-  const after = tools.definitions(scope).map((definition) => definition.name)
+  const after = listTools(tools, scope).map((definition) => definition.name)
   const missing = MEMORY_TOOL_NAMES.filter((name) => !after.includes(name))
   if (missing.length > 0) throw new Error(`${label}缺少记忆工具: ${missing.join(', ')}`)
   const extra = after.filter((name) => !MEMORY_TOOL_NAMES.includes(name))

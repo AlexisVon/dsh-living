@@ -19,7 +19,7 @@ import { catalogStatus, installGem, loadGemCatalog, scanStoreGems, uninstallGem,
 import { createGemLoginSupervisor } from './lib/gem-login.mjs'
 import { createGemChannelSupervisor } from './lib/gem-channel.mjs'
 import { waitForTurn } from './lib/round.mjs'
-import { findScope } from './lib/host-scope.mjs'
+import { findScope, listTools } from './lib/host-scope.mjs'
 import { createAdjudicator } from './lib/adjudicator.mjs'
 import { createMemoryExtractor, MEMORY_PRESET_PLUGINS } from './lib/memory-extract.mjs'
 import { parseMemoryParams } from './lib/memory-config.mjs'
@@ -368,7 +368,7 @@ export async function apply(ctx, config) {
   }
 
   ctx.effect(() => ctx.provide('living', livingService))
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/living', handler: createHttpHandler({ runtime, store }) }))
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/living', auth: 'anonymous', handler: createHttpHandler({ runtime, store }) }))
   ctx.effect(() => {
     const dispose = ctx.connection.fetch.register({
       path: `${ADMIN_CHANNEL}/${ADMIN_ENDPOINT}`,
@@ -634,7 +634,7 @@ export function createSessionRunner(ctx, { store, home, workspace = home, preset
     try {
       const tools = agentCtx.get?.('tools') ?? agentCtx.tools
       const scope = findScope(agentCtx)
-      const names = scope === undefined || !tools ? [] : tools.definitions(scope).map((definition) => definition.name)
+      const names = scope === undefined || !tools ? [] : listTools(tools, scope).map((definition) => definition.name)
       logger.log?.(`[living] round tools: ${names.join(', ') || '(none)'}`)
     } catch (error) {
       logger.warn?.(`[living] round tools unavailable: ${error.message}`)
@@ -933,9 +933,9 @@ function restrictAllTools(agentCtx, label = '限制层') {
   const tools = agentCtx.get?.('tools') ?? agentCtx.tools
   const scope = findScope(agentCtx)
   if (!tools || scope === undefined) throw new Error(`${label}拿不到工具面`)
-  const before = tools.definitions(scope).map((definition) => definition.name)
+  const before = listTools(tools, scope).map((definition) => definition.name)
   if (before.length > 0) tools.restrict({ deny: before })
-  const after = tools.definitions(scope).map((definition) => definition.name)
+  const after = listTools(tools, scope).map((definition) => definition.name)
   if (after.length > 0) throw new Error(`${label}仍可见工具: ${after.join(', ')}`)
   if (before.length > 0) console.log(`living: ${label}工具面已清空（${before.join(', ')}）`)
 }

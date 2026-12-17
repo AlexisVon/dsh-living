@@ -2,7 +2,7 @@
 
 `dsh-living` 的核心包：一个按设定活着的 agent 运行时。
 
-**状态**：v0.4.2。
+**状态**：v0.4.3。
 
 ## 它做什么
 
@@ -48,7 +48,7 @@ $DSH_HOME/living/
 
 - `dsh-living-protocol` —— 宝石协议（清单结构、channel 端点、失败码）
 - 可选：`dsh-mcp-client`（宿主已内置）用于挂载宝石的 MCP
-- 运行环境以 DSH 0.2.2 为准：Node >= 24.9（包内 `engines.node` 仅为兼容声明）
+- 兼容 DSH `>=0.2.2-rc.1 <0.4.0-0`（0.2.x 与 0.3.x）；DSH 0.3 要求 Node 24.22.3+ / 26.13.1+（包内 `engines.node` 仅为兼容声明）
 
 ## 它不做什么
 

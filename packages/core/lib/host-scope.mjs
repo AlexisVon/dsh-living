@@ -15,3 +15,8 @@ export function findScope(ctx) {
   }
   return undefined
 }
+
+/** DSH 0.3 renamed tools.definitions() to tools.getAll(); support both. */
+export function listTools(tools, scope) {
+  return typeof tools.getAll === 'function' ? tools.getAll(scope) : tools.definitions(scope)
+}

@@ -3,7 +3,7 @@
  * shared runtime service, and registers the narrow tool surface.
  */
 
-import { findScope } from './lib/host-scope.mjs'
+import { findScope, listTools } from './lib/host-scope.mjs'
 import { formatEventLine, localStamp } from './lib/round.mjs'
 
 export const name = 'living-agent'
@@ -242,7 +242,7 @@ export function apply(ctx) {
   // R-2: expose the actual visible tool surface for S1 and /living/state.
   try {
     const scope = findScope(ctx)
-    const names = scope === undefined ? [] : ctx.tools.definitions(scope).map((definition) => definition.name)
+    const names = scope === undefined ? [] : listTools(ctx.tools, scope).map((definition) => definition.name)
     if (scope === undefined) console.warn('[living] scoped tools unavailable')
     living.reportTools?.(names)
     // 收口发生在 setup 之后，这一行是收口前的快照；权威口径看"工具面已收口"那行。

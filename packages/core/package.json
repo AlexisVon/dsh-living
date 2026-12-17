@@ -1,6 +1,6 @@
 {
   "name": "dsh-living",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "A living agent runtime for DeepSeek Harness: clock, memory, persona, and WorldGem modules",
   "license": "MIT",
   "repository": {
@@ -22,7 +22,7 @@
     "./package.json": "./package.json"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0",
+    "dsh": ">=0.2.2-rc.1 <0.4.0-0",
     "node": ">=22"
   },
   "dsh": {

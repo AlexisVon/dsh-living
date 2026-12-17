@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3 — 2026-12-17
+
+- 兼容 DSH 0.3.0（同时保留 0.2.x）：`engines.dsh` 放宽为 `>=0.2.2-rc.1 <0.4.0-0`，修复 0.3.0-rc.3 因版本不兼容跳过加载 `dsh-living` 的问题。
+- `/living` 机对机路由显式声明 `auth: 'anonymous'`：DSH 0.3 的 `webServer.register` 默认要求宿主登录态，否则宝石通道的 ingest / outbox 请求会被拦截；路由自身仍按每颗宝石 token 鉴权。
+- 工具面查询兼容 DSH 0.3 重命名：新增 `listTools` 优先调用 `ctx.tools.getAll(scope)`，旧版回退 `ctx.tools.definitions(scope)`；覆盖工具面收口、回想器工具面与状态页工具列表。
+- 测试：core 417 / 全仓 540；在隔离 DSH 0.3.0-rc.3 环境验证插件激活、启动轮、重启恢复与 Web UI。
+
 ## 0.4.2 — 2026-12-14
 
 - 紧急修复随机苏醒不触发的问题（`dynamicWake`）：
