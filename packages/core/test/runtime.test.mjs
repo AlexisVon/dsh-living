@@ -42,10 +42,11 @@ function baseConfig(over = {}) {
   }
 }
 
-async function setup(t, { config = {}, runner = null, adjudicate = null, rotateSession = null, extractMemory = null, recollector = null, embedder = null, upgradeGems = null, clock = { now: NOW }, gems = [], seed = {}, wakeSchedule = () => {} } = {}) {
+async function setup(t, { config = {}, runner = null, adjudicate = null, rotateSession = null, extractMemory = null, recollector = null, embedder = null, upgradeGems = null, clock = { now: NOW }, gems = [], seed = {}, seedEvents = [], wakeSchedule = () => {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'living-runtime-'))
   const store = createStore({ path: join(home, 'life.db'), now: () => clock.now })
   for (const [key, value] of Object.entries(seed)) await store.setState(key, value)
+  for (const event of seedEvents) await store.appendEvent(event)
   const rt = createRuntime({
     home,
     store,
@@ -258,6 +259,109 @@ test('service.events 可读待处理事件（轮次未消费）', async (t) => {
   const events = rt.service().events({ limit: 10 })
   assert.deepEqual(events.map((event) => event.payload.text), ['第一条', '第二条'])
   assert.deepEqual(rt.service().events({ since: NOW + 1 }).map((event) => event.payload.text), ['第二条'])
+})
+
+test('事件游标：内部事件占满 1000 窗口不阻塞入站消息（issue #1）', async (t) => {
+  const { calls, runner } = collector()
+  const clock = { now: NOW }
+  const { rt, store } = await setup(t, {
+    runner,
+    clock,
+    config: { clock: { tzOffsetMinutes: TZ, hMin: 0, hMax: 0, cooldownMinutes: 0, exploreProb: 0 } },
+  })
+  for (let index = 0; index < 1005; index += 1) {
+    await store.appendEvent({ kind: 'auto_grid', ts: NOW - 5000 + index, source: 'living', payload: { gridIndex: index } })
+  }
+  await store.recordIngest({
+    gem: 'wechat',
+    externalId: 'stuck-1',
+    event: { kind: 'message', source: 'wechat', ts: NOW, payload: { text: '静默很久之后的微信', from: { id: 'u1' } } },
+    nowMs: NOW,
+  })
+  const first = await rt.tick()
+  assert.equal(first.decision.trigger, 'event')
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].includes('静默很久之后的微信'), '内部事件之后的入站消息必须进当轮 prompt')
+  clock.now = NOW + 1
+  const second = await rt.tick()
+  assert.notEqual(second.decision.trigger, 'event')
+  assert.equal(calls.length, 1)
+})
+
+test('事件游标：同一毫秒超过 1000 条不因截断漏事件', async (t) => {
+  const { calls, runner } = collector()
+  const clock = { now: NOW }
+  const { rt, store } = await setup(t, {
+    runner,
+    clock,
+    config: { clock: { tzOffsetMinutes: TZ, hMin: 0, hMax: 0, cooldownMinutes: 0, exploreProb: 0 } },
+  })
+  for (let index = 0; index < 1005; index += 1) {
+    await store.appendEvent({
+      id: `tie_${index}`,
+      kind: 'message',
+      ts: NOW,
+      source: 'wechat',
+      payload: { text: `同秒消息${index}`, from: { id: 'u1' } },
+    })
+  }
+  const first = await rt.tick()
+  assert.equal(first.decision.trigger, 'event')
+  assert.equal(calls.length, 1)
+  assert.equal(store.getState('events.cursor').seq, 1000)
+  assert.match(calls[0], /同秒消息999/)
+
+  clock.now = NOW + 1
+  const second = await rt.tick()
+  assert.equal(second.decision.trigger, 'event')
+  assert.equal(calls.length, 2)
+  assert.match(calls[1], /同秒消息1004/)
+  assert.equal(store.getState('events.cursor').seq, 1005)
+
+  clock.now = NOW + 2
+  const third = await rt.tick()
+  assert.notEqual(third.decision.trigger, 'event')
+  assert.equal(calls.length, 2)
+})
+
+test('事件游标：晚到的旧时间戳入站事件仍会处理', async (t) => {
+  const { calls, runner } = collector()
+  const clock = { now: NOW }
+  const { rt, store } = await setup(t, {
+    runner,
+    clock,
+    config: { clock: { tzOffsetMinutes: TZ, hMin: 0, hMax: 0, cooldownMinutes: 0, exploreProb: 0 } },
+  })
+  await store.appendEvent({ id: 'e_early', kind: 'message', ts: NOW, source: 'wechat', payload: { text: '先到', from: { id: 'u1' } } })
+  await rt.tick()
+  assert.equal(calls.length, 1)
+  clock.now = NOW + 60_000
+  await store.appendEvent({ id: 'e_late', kind: 'message', ts: NOW - HOUR, source: 'wechat', payload: { text: '晚到的旧消息', from: { id: 'u1' } } })
+  const second = await rt.tick()
+  assert.equal(second.decision.trigger, 'event')
+  assert.equal(calls.length, 2)
+  assert.ok(calls[1].includes('晚到的旧消息'))
+})
+
+test('旧版时间戳游标：升级后从首个待处理入站事件续读', async (t) => {
+  const { calls, runner } = collector()
+  const { rt } = await setup(t, {
+    runner,
+    seed: {
+      'events.cursor': 1001,
+      clock: { ...createClockState(NOW), nextWakeAt: NOW + 3600_000 },
+    },
+    seedEvents: [
+      { id: 'm_old', kind: 'message', ts: 1000, source: 'wechat', payload: { text: '历史已读消息', from: { id: 'u1' } } },
+      { id: 'r_old', kind: 'round', ts: 900, source: 'living', payload: {} },
+      { id: 'm_pending', kind: 'message', ts: 2000, source: 'wechat', payload: { text: '升级后应处理', from: { id: 'u1' } } },
+    ],
+  })
+  const first = await rt.tick()
+  assert.equal(first.decision.trigger, 'event')
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].includes('升级后应处理'))
+  assert.doesNotMatch(calls[0], /历史已读消息/)
 })
 
 test('连续 3 轮失败进入 DEGRADED', async (t) => {
@@ -1900,6 +2004,25 @@ test('重启激活：未过期也跑一轮 startup，待处理事件留给下一
   assert.equal(rt.snapshot().clock.lastWakeKind, 'startup')
   assert.equal(await rt.recover(), null)
   assert.equal(calls.length, 1)
+})
+
+test('启动补跑：只消费静默事件前缀，不越过待醒事件', async (t) => {
+  const { calls, runner } = collector()
+  const { rt, store } = await setup(t, {
+    runner,
+    seed: { clock: { ...createClockState(NOW - 3600_000), nextWakeAt: NOW - 40 * 60_000 } },
+  })
+  await store.appendEvent({ id: 'silent_a', kind: 'change', ts: NOW - 3000, source: 'living', payload: { text: '静默甲', meta: { silent: true } } })
+  await store.appendEvent({ id: 'ring_b', kind: 'message', ts: NOW - 2000, source: 'wechat', payload: { text: '在吗乙', from: { id: 'u1' } } })
+  await store.appendEvent({ id: 'silent_c', kind: 'change', ts: NOW - 1000, source: 'living', payload: { text: '静默丙', meta: { silent: true } } })
+  const decision = await rt.recover()
+  assert.equal(decision.trigger, 'recovery')
+  assert.equal(store.getState('events.cursor').seq, 1, '只推进静默事件前缀')
+  const ticked = await rt.tick()
+  assert.equal(ticked.decision.trigger, 'event')
+  assert.match(calls.at(-1), /在吗乙/)
+  assert.match(calls.at(-1), /静默丙/)
+  assert.equal(store.getState('events.cursor').seq, 3)
 })
 
 test('startupRound=false：未过期不激活；过期仍补跑', async (t) => {

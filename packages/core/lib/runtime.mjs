@@ -58,6 +58,7 @@ export const RUNTIME_STATUS = Object.freeze({
 
 /** Events a gem marks silent: recorded and seen by the next round, never a reason to wake. */
 const SILENT_POLICY = Object.freeze({ mode: 'silent', budget: Object.freeze({ limit: true, count: true }) })
+const INBOUND_EVENT_KINDS = Object.freeze(['message', 'notice', 'change'])
 
 const PERSONA_EVOLVE_MODES = new Set(['off', 'night'])
 const HANDOFF_TTL_MS = 72 * 3600 * 1000
@@ -144,7 +145,7 @@ export function createRuntime({
   if (repairedClock.repaired > 0) logger.warn?.(`living: 修正 ${repairedClock.repaired} 条秒级日程时间戳`)
   let clockState = repairedClock.state
   let budgetState = store.getState('budget') ?? budget.createBudgetState(now(), budgetCfg)
-  let eventCursor = store.getState('events.cursor') ?? 0
+  let eventCursor = loadEventCursor()
   let roundOrigin = null
   let roundReplyTargets = new Set()
   let roundHasUntrustedInput = false
@@ -250,7 +251,7 @@ export function createRuntime({
   async function persist() {
     await store.setState('clock', clockState)
     await store.setState('budget', budgetState)
-    await store.setState('events.cursor', eventCursor)
+    await store.setState('events.cursor', { seq: eventCursor })
     await store.setState('suppression', suppression)
     await store.setState('budget.holdAnnouncedDay', holdAnnouncedDay)
     await store.setState('mood.state', moodState)
@@ -343,9 +344,11 @@ export function createRuntime({
     return { policy, events }
   }
 
-  function advanceCursor(events) {
-    const max = maxTs(events)
-    if (max > 0) eventCursor = Math.max(eventCursor, max + 1)
+  function advanceCursor(events, { keep = null } = {}) {
+    for (const event of events) {
+      if (keep?.(event)) break
+      if (Number.isInteger(event.seq)) eventCursor = Math.max(eventCursor, event.seq)
+    }
   }
 
   async function tickOnce() {
@@ -806,10 +809,10 @@ export function createRuntime({
     if (decision.trigger === 'schedule' && decision.detail?.scheduleId) {
       clockState = clock.completeSchedule(clockState, decision.detail.scheduleId)
     }
-    // Event rounds consume what they were shown; autonomous rounds only consume silent context.
+    // Event rounds consume what they were shown; autonomous rounds only consume a silent prefix.
     // A context guard round left no reply, so its events stay pending for the new session.
-    // Cursor uses the captured list, so messages arriving mid-round stay pending.
-    if (!guarded) advanceCursor(decision.trigger === 'event' ? events : events.filter((event) => !isRinging(event)))
+    // Cursor uses the captured batch, so events arriving mid-round stay pending.
+    if (!guarded) advanceCursor(events, { keep: decision.trigger === 'event' ? null : isRinging })
     await persist()
     if (guarded) {
       try {
@@ -1700,10 +1703,16 @@ export function createRuntime({
     return { ...record, origin, quota, remaining: quota.remaining, media: attachments, queued: true, silent: decision.silent }
   }
 
+  function loadEventCursor() {
+    const stored = store.getState('events.cursor')
+    if (stored == null) return 0
+    if (typeof stored === 'number') return store.eventCursorFromTimestamp(stored, INBOUND_EVENT_KINDS)
+    if (Number.isInteger(stored.seq) && stored.seq >= 0) return stored.seq
+    throw new RangeError(`events.cursor 不合法: ${JSON.stringify(stored)}`)
+  }
+
   function freshEvents() {
-    return store
-      .listEvents({ since: eventCursor, limit: 1000 })
-      .filter((event) => ['message', 'notice', 'change'].includes(event.kind))
+    return store.listEventStream({ after: eventCursor, kinds: INBOUND_EVENT_KINDS, limit: 1000 })
   }
 
   function reportTools(names) {
@@ -3092,8 +3101,3 @@ export function createRuntime({
   }
 }
 
-function maxTs(events) {
-  let max = 0
-  for (const event of events) if (Number.isFinite(event.ts) && event.ts > max) max = event.ts
-  return max
-}

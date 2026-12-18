@@ -79,6 +79,60 @@ test('events：kinds 白名单过滤，kind/kinds 互斥', async (t) => {
   assert.throws(() => store.listEvents({ kinds: 'message', limit: 10 }), RangeError)
 })
 
+test('events stream：按插入序游标分页，kind 过滤先于 limit', async (t) => {
+  const { store } = open(t)
+  const kinds = ['message', 'notice', 'change']
+  await store.appendEvent({ id: 'm1', ts: 500, kind: 'message', payload: { text: 'a' } })
+  await store.appendEvent({ id: 'r1', ts: 100, kind: 'round', payload: { text: 'r' } })
+  await store.appendEvent({ id: 'm2', ts: 200, kind: 'message', payload: { text: 'b' } })
+  await store.appendEvent({ id: 'r2', ts: 600, kind: 'round', payload: { text: 'r2' } })
+  await store.appendEvent({ id: 'm3', ts: 200, kind: 'message', payload: { text: 'c' } })
+
+  const first = store.listEventStream({ after: 0, kinds, limit: 2 })
+  assert.deepEqual(first.map((event) => event.id), ['m1', 'm2'])
+  assert.deepEqual(first.map((event) => event.seq), [1, 3])
+  assert.equal(first[0].ts, 500)
+  assert.deepEqual(first[0].payload, { text: 'a' })
+
+  const second = store.listEventStream({ after: first.at(-1).seq, kinds, limit: 2 })
+  assert.deepEqual(second.map((event) => event.id), ['m3'])
+  assert.equal(store.listEventStream({ after: second.at(-1).seq, kinds, limit: 2 }).length, 0)
+})
+
+test('events stream 非法参数大声失败', async (t) => {
+  const { store } = open(t)
+  assert.throws(() => store.listEventStream({ after: -1 }), RangeError)
+  assert.throws(() => store.listEventStream({ after: '1' }), RangeError)
+  assert.throws(() => store.listEventStream({ after: 0, kinds: 'message' }), RangeError)
+  assert.throws(() => store.listEventStream({ after: 0, limit: 0 }), RangeError)
+  assert.deepEqual(store.listEventStream({ after: 0, kinds: [] }), [])
+})
+
+test('events 旧时间戳游标迁移到插入序游标', async (t) => {
+  const { store } = open(t)
+  const kinds = ['message', 'notice', 'change']
+  await store.appendEvent({ id: 'old', ts: 100, kind: 'message', payload: { text: '旧' } })
+  await store.appendEvent({ id: 'note', ts: 900, kind: 'round', payload: { text: '内部' } })
+  await store.appendEvent({ id: 'pending', ts: 300, kind: 'message', payload: { text: '待处理' } })
+  await store.appendEvent({ id: 'backdated', ts: 50, kind: 'message', payload: { text: '迟到' } })
+
+  const cursor = store.eventCursorFromTimestamp(101, kinds)
+  assert.equal(cursor, 2, '停在首个待处理入站事件之前')
+  assert.deepEqual(
+    store.listEventStream({ after: cursor, kinds }).map((event) => event.id),
+    ['pending', 'backdated'],
+  )
+
+  const done = store.eventCursorFromTimestamp(1000, kinds)
+  assert.equal(done, 4, '无待处理入站事件时迁移到表尾')
+  await store.appendEvent({ id: 'delayed', ts: 10, kind: 'message', payload: { text: '延迟' } })
+  assert.deepEqual(
+    store.listEventStream({ after: done, kinds }).map((event) => event.id),
+    ['delayed'],
+  )
+  assert.throws(() => store.eventCursorFromTimestamp(Number.NaN), RangeError)
+})
+
 test('journal raw ids：按状态列出已整理的 journal 段', async (t) => {
   const { store } = open(t)
   await store.appendRawSegment({ id: 'raw_journal_jr_1', kind: 'journal', tsStart: 1, tsEnd: 1 })

@@ -72,8 +72,7 @@ export function createStore({ path, now = Date.now } = {}) {
         where.push('consolidated_at IS NULL')
       }
       const limitValue = assertLimit(limit)
-      const selectedKinds = kinds ? (Array.isArray(kinds) ? kinds.map(String) : null) : null
-      if (kinds && selectedKinds === null) throw new RangeError('events.kinds 必须是数组')
+      const selectedKinds = resolveEventKinds(kinds)
       if (selectedKinds?.length === 0) return []
       if (selectedKinds) {
         where.push(`kind IN (${selectedKinds.map(() => '?').join(',')})`)
@@ -84,6 +83,39 @@ export function createStore({ path, now = Date.now } = {}) {
       const sql = `SELECT * FROM events${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ts ${direction} LIMIT ?`
       const rows = db.prepare(sql).all(...params).map(mapEvent)
       return direction === 'DESC' ? rows.reverse() : rows
+    },
+
+    listEventStream({ after = 0, kinds = null, limit = 100 } = {}) {
+      if (!Number.isInteger(after) || after < 0) throw new RangeError(`events.after 必须是非负整数: ${after}`)
+      const selectedKinds = resolveEventKinds(kinds)
+      if (selectedKinds?.length === 0) return []
+      const where = ['rowid > ?']
+      const params = [after]
+      if (selectedKinds) {
+        where.push(`kind IN (${selectedKinds.map(() => '?').join(',')})`)
+        params.push(...selectedKinds)
+      }
+      params.push(assertLimit(limit))
+      const rows = db
+        .prepare(`SELECT rowid AS seq, * FROM events WHERE ${where.join(' AND ')} ORDER BY rowid ASC LIMIT ?`)
+        .all(...params)
+      return rows.map((row) => ({ ...mapEvent(row), seq: row.seq }))
+    },
+
+    /** Legacy exclusive timestamp cursor → rowid stream cursor, never skipping a pending inbound event. */
+    eventCursorFromTimestamp(ts, kinds = null) {
+      if (!Number.isFinite(ts)) throw new RangeError(`events.cursor 时间戳必须是数字: ${ts}`)
+      const selectedKinds = resolveEventKinds(kinds)
+      if (selectedKinds?.length === 0) return 0
+      const where = ['ts >= ?']
+      const params = [ts]
+      if (selectedKinds) {
+        where.push(`kind IN (${selectedKinds.map(() => '?').join(',')})`)
+        params.push(...selectedKinds)
+      }
+      const first = db.prepare(`SELECT MIN(rowid) AS seq FROM events WHERE ${where.join(' AND ')}`).get(...params)
+      if (first?.seq != null) return Math.max(0, first.seq - 1)
+      return Number(db.prepare('SELECT MAX(rowid) AS seq FROM events').get()?.seq) || 0
     },
 
     async markEventsConsolidated({ until, kinds = [], consolidatedAt = now() } = {}) {
@@ -1336,6 +1368,12 @@ export function createStore({ path, now = Date.now } = {}) {
   }
 
   return store
+}
+
+function resolveEventKinds(kinds) {
+  if (!kinds) return null
+  if (!Array.isArray(kinds)) throw new RangeError('events.kinds 必须是数组')
+  return kinds.map(String)
 }
 
 function assertLimit(limit) {
